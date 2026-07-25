@@ -67,6 +67,7 @@ register_provider <- function(id, factory) {
   stepfun = "aisdk.providers",
   bailian = "aisdk.providers",
   openrouter = "aisdk.providers",
+  trustedrouter = "aisdk.providers",
   aihubmix = "aisdk.providers",
   moonshot = "aisdk.providers",
   kimi = "aisdk.providers"
@@ -302,9 +303,9 @@ get_default_registry <- function() {
         if (exists("create_gemini", mode = "function")) reg$register("gemini", function() suppressWarnings(create_gemini()))
         if (exists("create_custom_provider", mode = "function")) reg$register("custom", function() suppressWarnings(create_env_custom_provider()))
         # Long-tail providers (deepseek, xai, volcengine, nvidia, stepfun,
-        # bailian, openrouter, aihubmix, moonshot, kimi) live in the companion
-        # package aisdk.providers and register themselves via its .onLoad hook
-        # through register_provider(); they are replayed below.
+        # bailian, openrouter, trustedrouter, aihubmix, moonshot, kimi) live in
+        # the companion package aisdk.providers and register themselves via its
+        # .onLoad hook through register_provider(); they are replayed below.
       },
       error = function(e) {}
     )

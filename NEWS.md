@@ -1,5 +1,8 @@
 # aisdk 1.5.0
 
+* Added companion-provider discovery and setup documentation for
+  TrustedRouter through `aisdk.providers`.
+
 * New `use_codex_subscription()` and `use_claude_subscription()` connect aisdk
   to a locally running Codex/Claude OAuth proxy (e.g. `openai-oauth` or
   `claude-auth-proxy`) so requests can bill against your existing subscription
