@@ -1,5 +1,32 @@
 [
   {
+    "id": "kimi-k3",
+    "type": "language",
+    "description": "Kimi flagship model for long-horizon coding, knowledge work, reasoning, and multimodal understanding",
+    "family": "Kimi-K3",
+    "capabilities": {
+      "reasoning": true,
+      "vision_input": true,
+      "image_output": false,
+      "image_edit": false,
+      "audio_input": false,
+      "audio_output": false,
+      "function_call": true,
+      "structured_output": true,
+      "web_search": false
+    },
+    "context": {
+      "context_window": 1048576,
+      "max_input_tokens": 1048576,
+      "max_output_tokens": 1048576
+    },
+    "status": "active",
+    "source": {
+      "url": "https://platform.kimi.com/docs/guide/kimi-k3-quickstart",
+      "last_verified": "2026-07-31"
+    }
+  },
+  {
     "id": "kimi-k2.6",
     "type": "language",
     "description": "Kimi flagship multimodal model for agentic coding, long-context reasoning, and general agent tasks",

@@ -1442,7 +1442,8 @@ run_agent_runtime <- function(model,
     messages = messages,
     initial_len = initial_messages_len,
     final_text = result$text %||% NULL,
-    final_reasoning = result$reasoning %||% NULL
+    final_reasoning = result$reasoning %||% NULL,
+    preserve_reasoning_content = isTRUE(model$capabilities$preserve_reasoning_content)
   )
 
   # Report tokens summed across every step, not just the last model call.
