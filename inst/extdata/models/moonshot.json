@@ -15,6 +15,11 @@
       "structured_output": true,
       "web_search": false
     },
+    "reasoning_detail": {
+      "efforts": ["low", "high", "max"],
+      "default": "max",
+      "can_disable": false
+    },
     "context": {
       "context_window": 1048576,
       "max_input_tokens": 1048576,
@@ -47,6 +52,9 @@
       "function_call": true,
       "structured_output": true,
       "web_search": false
+    },
+    "reasoning_detail": {
+      "can_disable": false
     },
     "context": {
       "context_window": 262144,
@@ -81,6 +89,9 @@
       "structured_output": true,
       "web_search": false
     },
+    "reasoning_detail": {
+      "can_disable": false
+    },
     "context": {
       "context_window": 262144,
       "max_input_tokens": 262144,
@@ -107,6 +118,9 @@
       "function_call": true,
       "structured_output": true,
       "web_search": true
+    },
+    "reasoning_detail": {
+      "can_disable": true
     },
     "context": {
       "context_window": 262144,
@@ -140,6 +154,9 @@
       "function_call": true,
       "structured_output": true,
       "web_search": true
+    },
+    "reasoning_detail": {
+      "can_disable": true
     },
     "context": {
       "context_window": 262144,
@@ -201,6 +218,9 @@
       "structured_output": true,
       "web_search": false
     },
+    "reasoning_detail": {
+      "can_disable": false
+    },
     "context": {
       "context_window": 262144,
       "max_input_tokens": 262144,
@@ -227,6 +247,9 @@
       "function_call": true,
       "structured_output": true,
       "web_search": false
+    },
+    "reasoning_detail": {
+      "can_disable": false
     },
     "context": {
       "context_window": 262144,

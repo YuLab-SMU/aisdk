@@ -15,6 +15,11 @@
       "structured_output": true,
       "web_search": true
     },
+    "reasoning_detail": {
+      "efforts": ["low", "medium", "high", "xhigh", "max"],
+      "default": "high",
+      "can_disable": false
+    },
     "context": {
       "context_window": 1000000,
       "max_input_tokens": 1000000,
@@ -46,6 +51,11 @@
       "function_call": true,
       "structured_output": true,
       "web_search": true
+    },
+    "reasoning_detail": {
+      "efforts": ["low", "medium", "high", "xhigh", "max"],
+      "default": "high",
+      "can_disable": true
     },
     "context": {
       "context_window": 1000000,
@@ -79,6 +89,11 @@
       "structured_output": true,
       "web_search": true
     },
+    "reasoning_detail": {
+      "efforts": ["low", "medium", "high", "xhigh", "max"],
+      "default": "high",
+      "can_disable": true
+    },
     "context": {
       "context_window": 1000000,
       "max_input_tokens": 1000000,
@@ -110,6 +125,9 @@
       "function_call": true,
       "structured_output": true,
       "web_search": true
+    },
+    "reasoning_detail": {
+      "can_disable": true
     },
     "context": {
       "context_window": 200000,
@@ -143,6 +161,11 @@
       "structured_output": true,
       "web_search": true
     },
+    "reasoning_detail": {
+      "efforts": ["low", "medium", "high", "xhigh", "max"],
+      "default": "high",
+      "can_disable": true
+    },
     "context": {
       "context_window": 1000000,
       "max_input_tokens": 1000000,
@@ -174,6 +197,11 @@
       "function_call": true,
       "structured_output": true,
       "web_search": true
+    },
+    "reasoning_detail": {
+      "efforts": ["low", "medium", "high", "xhigh", "max"],
+      "default": "high",
+      "can_disable": true
     },
     "context": {
       "context_window": 1000000,
@@ -207,6 +235,11 @@
       "structured_output": true,
       "web_search": true
     },
+    "reasoning_detail": {
+      "efforts": ["low", "medium", "high", "max"],
+      "default": "high",
+      "can_disable": true
+    },
     "context": {
       "context_window": 1000000,
       "max_input_tokens": 1000000,
@@ -238,6 +271,11 @@
       "function_call": true,
       "structured_output": true,
       "web_search": true
+    },
+    "reasoning_detail": {
+      "efforts": ["low", "medium", "high"],
+      "default": "high",
+      "can_disable": true
     },
     "context": {
       "context_window": 200000,
@@ -271,6 +309,11 @@
       "structured_output": true,
       "web_search": true
     },
+    "reasoning_detail": {
+      "efforts": ["low", "medium", "high", "max"],
+      "default": "high",
+      "can_disable": true
+    },
     "context": {
       "context_window": 1000000,
       "max_input_tokens": 1000000,
@@ -302,6 +345,9 @@
       "function_call": true,
       "structured_output": true,
       "web_search": true
+    },
+    "reasoning_detail": {
+      "can_disable": true
     },
     "context": {
       "context_window": 200000,

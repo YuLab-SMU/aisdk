@@ -15,6 +15,11 @@
       "structured_output": true,
       "web_search": false
     },
+    "reasoning_detail": {
+      "efforts": ["low", "high", "max"],
+      "default": "high",
+      "can_disable": true
+    },
     "context": {
       "context_window": 1000000,
       "max_input_tokens": 1000000,
@@ -48,6 +53,11 @@
       "structured_output": true,
       "web_search": false
     },
+    "reasoning_detail": {
+      "efforts": ["low", "high", "max"],
+      "default": "high",
+      "can_disable": true
+    },
     "context": {
       "context_window": 1000000,
       "max_input_tokens": 1000000,
@@ -80,6 +90,11 @@
       "function_call": true,
       "structured_output": true,
       "web_search": false
+    },
+    "reasoning_detail": {
+      "efforts": ["low", "high", "max"],
+      "default": "high",
+      "can_disable": true
     },
     "context": {
       "context_window": 1000000,

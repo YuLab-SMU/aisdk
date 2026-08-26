@@ -68,6 +68,14 @@ find_source_models_config_dir <- function(start = getwd()) {
     if (is.null(x)) default else x
 }
 
+# --- Helper to collapse reasoning_detail$efforts into a display string ---
+.reasoning_efforts_string <- function(rd) {
+    if (is.null(rd) || is.null(rd$efforts) || length(rd$efforts) == 0) {
+        return(NA_character_)
+    }
+    paste(unlist(rd$efforts), collapse = "/")
+}
+
 #' @title List Models for Provider
 #' @description
 #' Returns a data frame of models for the specified provider based on the static configuration.
@@ -99,6 +107,7 @@ list_models <- function(provider = NULL) {
                     family = .safe(m$family, NA_character_),
                     description = .safe(m$description, NA_character_),
                     reasoning = .safe(caps$reasoning, .safe(m$reasoning, FALSE)),
+                    reasoning_efforts = .reasoning_efforts_string(m$reasoning_detail),
                     vision_input = .safe(caps$vision_input, .safe(caps$vision, .safe(m$vision, FALSE))),
                     image_output = .safe(caps$image_output, FALSE),
                     image_edit = .safe(caps$image_edit, FALSE),

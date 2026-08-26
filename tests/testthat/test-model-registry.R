@@ -188,6 +188,113 @@ test_that("capabilities object has only known boolean keys", {
   }
 })
 
+# ---- 5b. reasoning_detail schema ----------------------------------------------
+
+ALLOWED_EFFORTS <- c("none", "minimal", "low", "medium", "high", "xhigh", "max")
+KNOWN_REASONING_DETAIL_KEYS <- c("efforts", "default", "can_disable")
+
+test_that("reasoning_detail, when present, has a valid structure", {
+  flat <- .flatten_models()
+
+  for (item in flat) {
+    p <- item$provider
+    m <- item$model
+    rd <- m$reasoning_detail
+
+    if (is.null(rd)) {
+      next
+    }
+
+    expect_true(
+      is.list(rd) && length(rd) > 0,
+      info = sprintf(
+        "Provider '%s' model '%s' reasoning_detail should be a non-empty object",
+        p, m$id
+      )
+    )
+
+    for (key in names(rd)) {
+      expect_true(
+        key %in% KNOWN_REASONING_DETAIL_KEYS,
+        info = sprintf(
+          "Provider '%s' model '%s' reasoning_detail has unknown key '%s'",
+          p, m$id, key
+        )
+      )
+    }
+
+    if (!is.null(rd$efforts)) {
+      eff <- unlist(rd$efforts)
+      expect_true(
+        is.character(eff) && length(eff) >= 1,
+        info = sprintf(
+          "Provider '%s' model '%s' reasoning_detail$efforts should be a non-empty string array",
+          p, m$id
+        )
+      )
+      for (e in eff) {
+        expect_true(
+          e %in% ALLOWED_EFFORTS,
+          info = sprintf(
+            "Provider '%s' model '%s' has unknown reasoning effort '%s'",
+            p, m$id, e
+          )
+        )
+      }
+    }
+
+    if (!is.null(rd$default)) {
+      expect_true(
+        is.character(rd$default) && length(rd$default) == 1 && nzchar(rd$default),
+        info = sprintf(
+          "Provider '%s' model '%s' reasoning_detail$default should be a single string",
+          p, m$id
+        )
+      )
+      if (!is.null(rd$efforts)) {
+        expect_true(
+          rd$default %in% unlist(rd$efforts),
+          info = sprintf(
+            "Provider '%s' model '%s' reasoning_detail$default ('%s') must be one of its efforts",
+            p, m$id, rd$default
+          )
+        )
+      }
+    }
+
+    if (!is.null(rd$can_disable)) {
+      expect_true(
+        is.logical(rd$can_disable) && length(rd$can_disable) == 1 && !is.na(rd$can_disable),
+        info = sprintf(
+          "Provider '%s' model '%s' reasoning_detail$can_disable should be boolean",
+          p, m$id
+        )
+      )
+    }
+  }
+})
+
+test_that("reasoning_detail implies capabilities.reasoning is TRUE", {
+  flat <- .flatten_models()
+
+  for (item in flat) {
+    p <- item$provider
+    m <- item$model
+
+    if (is.null(m$reasoning_detail)) {
+      next
+    }
+
+    expect_true(
+      isTRUE(m$capabilities$reasoning),
+      info = sprintf(
+        "Provider '%s' model '%s' has reasoning_detail but capabilities.reasoning is not TRUE",
+        p, m$id
+      )
+    )
+  }
+})
+
 # ---- 6. Token validation -----------------------------------------------------
 
 test_that("context token fields are valid positive integers when present", {
