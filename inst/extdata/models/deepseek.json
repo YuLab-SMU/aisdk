@@ -1,8 +1,8 @@
 [
   {
-    "id": "deepseek-v4-flash",
+    "id": "deepseek-v4-pro",
     "type": "language",
-    "description": "DeepSeek V4 Flash hybrid-thinking model",
+    "description": "DeepSeek V4 Pro flagship hybrid-thinking model with greatly enhanced agent capabilities (V4-Pro-0813)",
     "family": "DeepSeek-V4",
     "capabilities": {
       "reasoning": true,
@@ -21,21 +21,21 @@
       "max_output_tokens": 384000
     },
     "pricing": {
-      "input_cache_hit": 0.028,
-      "input": 0.14,
-      "output": 0.28,
+      "input_cache_hit": 0.044,
+      "input": 1.32,
+      "output": 3.96,
       "unit": "USD/M tokens"
     },
     "status": "active",
     "source": {
-      "url": null,
-      "last_verified": "2026-04-29"
+      "url": "https://api-docs.deepseek.com/quick_start/pricing",
+      "last_verified": "2026-08-26"
     }
   },
   {
-    "id": "deepseek-v4-pro",
+    "id": "deepseek-v4-flash",
     "type": "language",
-    "description": "DeepSeek V4 Pro hybrid-thinking model",
+    "description": "Fast, efficient, and economical DeepSeek V4 hybrid-thinking model (V4-Flash-0731)",
     "family": "DeepSeek-V4",
     "capabilities": {
       "reasoning": true,
@@ -54,15 +54,48 @@
       "max_output_tokens": 384000
     },
     "pricing": {
-      "input_cache_hit": 0.145,
-      "input": 1.74,
-      "output": 3.48,
+      "input_cache_hit": 0.014,
+      "input": 0.44,
+      "output": 1.32,
       "unit": "USD/M tokens"
     },
     "status": "active",
     "source": {
-      "url": null,
-      "last_verified": "2026-04-29"
+      "url": "https://api-docs.deepseek.com/quick_start/pricing",
+      "last_verified": "2026-08-26"
+    }
+  },
+  {
+    "id": "deepseek-v4-flash-vision-exp",
+    "type": "language",
+    "description": "Experimental multimodal vision understanding model; pure-text capability on par with DeepSeek V4 Flash",
+    "family": "DeepSeek-V4",
+    "capabilities": {
+      "reasoning": true,
+      "vision_input": true,
+      "image_output": false,
+      "image_edit": false,
+      "audio_input": false,
+      "audio_output": false,
+      "function_call": true,
+      "structured_output": true,
+      "web_search": false
+    },
+    "context": {
+      "context_window": 1000000,
+      "max_input_tokens": 1000000,
+      "max_output_tokens": 384000
+    },
+    "pricing": {
+      "input_cache_hit": 0.014,
+      "input": 0.44,
+      "output": 1.32,
+      "unit": "USD/M tokens"
+    },
+    "status": "active",
+    "source": {
+      "url": "https://api-docs.deepseek.com/quick_start/pricing",
+      "last_verified": "2026-08-26"
     }
   }
 ]

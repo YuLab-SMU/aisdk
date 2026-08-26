@@ -1,0 +1,689 @@
+[
+  {
+    "id": "glm-5.3",
+    "type": "language",
+    "family": "GLM-5",
+    "description": "Z.ai's latest flagship model, delivering comprehensive advancements in complex software engineering and agent capabilities.",
+    "capabilities": {
+      "reasoning": true,
+      "vision_input": false,
+      "image_output": false,
+      "image_edit": false,
+      "audio_input": false,
+      "audio_output": false,
+      "function_call": true,
+      "structured_output": true,
+      "web_search": true
+    },
+    "context": {
+      "context_window": 1048576,
+      "max_input_tokens": 1048576,
+      "max_output_tokens": 131072
+    },
+    "pricing": {
+      "input": 1.4,
+      "input_cache_hit": 0.26,
+      "output": 4.4,
+      "unit": "USD/M tokens"
+    },
+    "status": "active",
+    "source": {
+      "url": "https://docs.z.ai/guides/llm/glm-5.3",
+      "last_verified": "2026-08-26"
+    }
+  },
+  {
+    "id": "glm-5.3-flash",
+    "type": "language",
+    "family": "GLM-5",
+    "description": "First native multimodal model in the GLM-5 series, stronger than GLM-5.2 with a cost-efficient architecture.",
+    "capabilities": {
+      "reasoning": true,
+      "vision_input": true,
+      "image_output": false,
+      "image_edit": false,
+      "audio_input": false,
+      "audio_output": false,
+      "function_call": true,
+      "structured_output": true,
+      "web_search": false
+    },
+    "context": {
+      "context_window": 1048576,
+      "max_input_tokens": 1048576,
+      "max_output_tokens": 131072
+    },
+    "pricing": {
+      "input": 0.15,
+      "input_cache_hit": 0.03,
+      "output": 0.5,
+      "unit": "USD/M tokens"
+    },
+    "status": "active",
+    "source": {
+      "url": "https://docs.z.ai/guides/vlm/glm-5.3-flash",
+      "last_verified": "2026-08-26"
+    }
+  },
+  {
+    "id": "glm-5.2",
+    "type": "language",
+    "family": "GLM-5",
+    "description": "Flagship model built for the era of long-horizon tasks, with truly usable 1M-token context.",
+    "capabilities": {
+      "reasoning": true,
+      "vision_input": false,
+      "image_output": false,
+      "image_edit": false,
+      "audio_input": false,
+      "audio_output": false,
+      "function_call": true,
+      "structured_output": true,
+      "web_search": false
+    },
+    "context": {
+      "context_window": 1048576,
+      "max_input_tokens": 1048576,
+      "max_output_tokens": 131072
+    },
+    "pricing": {
+      "input": 1.4,
+      "input_cache_hit": 0.26,
+      "output": 4.4,
+      "unit": "USD/M tokens"
+    },
+    "status": "active",
+    "source": {
+      "url": "https://docs.z.ai/guides/llm/glm-5.2",
+      "last_verified": "2026-08-26"
+    }
+  },
+  {
+    "id": "glm-5.1",
+    "type": "language",
+    "family": "GLM-5",
+    "description": "Flagship model designed for long-horizon tasks, capable of up to 8-hour autonomous runs.",
+    "capabilities": {
+      "reasoning": true,
+      "vision_input": false,
+      "image_output": false,
+      "image_edit": false,
+      "audio_input": false,
+      "audio_output": false,
+      "function_call": true,
+      "structured_output": true,
+      "web_search": false
+    },
+    "context": {
+      "context_window": 204800,
+      "max_input_tokens": 204800,
+      "max_output_tokens": 131072
+    },
+    "pricing": {
+      "input": 1.4,
+      "input_cache_hit": 0.26,
+      "output": 4.4,
+      "unit": "USD/M tokens"
+    },
+    "status": "active",
+    "source": {
+      "url": "https://docs.z.ai/guides/llm",
+      "last_verified": "2026-08-26"
+    }
+  },
+  {
+    "id": "glm-5",
+    "type": "language",
+    "family": "GLM-5",
+    "description": "Z.AI's new-generation foundation model designed for agentic engineering.",
+    "capabilities": {
+      "reasoning": true,
+      "vision_input": false,
+      "image_output": false,
+      "image_edit": false,
+      "audio_input": false,
+      "audio_output": false,
+      "function_call": true,
+      "structured_output": true,
+      "web_search": false
+    },
+    "context": {
+      "context_window": 204800,
+      "max_input_tokens": 204800,
+      "max_output_tokens": 131072
+    },
+    "pricing": {
+      "input": 1,
+      "input_cache_hit": 0.2,
+      "output": 3.2,
+      "unit": "USD/M tokens"
+    },
+    "status": "active",
+    "source": {
+      "url": "https://docs.z.ai/guides/llm/glm-5",
+      "last_verified": "2026-08-26"
+    }
+  },
+  {
+    "id": "glm-5-turbo",
+    "type": "language",
+    "family": "GLM-5",
+    "description": "Foundation model deeply optimized for the OpenClaw scenario.",
+    "capabilities": {
+      "reasoning": true,
+      "vision_input": false,
+      "image_output": false,
+      "image_edit": false,
+      "audio_input": false,
+      "audio_output": false,
+      "function_call": true,
+      "structured_output": true,
+      "web_search": false
+    },
+    "context": {
+      "context_window": 204800,
+      "max_input_tokens": 204800,
+      "max_output_tokens": 131072
+    },
+    "pricing": {
+      "input": 1.2,
+      "input_cache_hit": 0.24,
+      "output": 4,
+      "unit": "USD/M tokens"
+    },
+    "status": "active",
+    "source": {
+      "url": "https://docs.z.ai/guides/llm/glm-5-turbo",
+      "last_verified": "2026-08-26"
+    }
+  },
+  {
+    "id": "glm-5v-turbo",
+    "type": "language",
+    "family": "GLM-5V",
+    "description": "Z.AI's first multimodal coding foundation model, built for vision-based coding tasks.",
+    "capabilities": {
+      "reasoning": true,
+      "vision_input": true,
+      "image_output": false,
+      "image_edit": false,
+      "audio_input": false,
+      "audio_output": false,
+      "function_call": true,
+      "structured_output": false,
+      "web_search": false
+    },
+    "context": {
+      "context_window": 204800,
+      "max_input_tokens": 204800,
+      "max_output_tokens": 131072
+    },
+    "pricing": {
+      "input": 1.2,
+      "input_cache_hit": 0.24,
+      "output": 4,
+      "unit": "USD/M tokens"
+    },
+    "status": "active",
+    "source": {
+      "url": "https://docs.z.ai/guides/vlm/glm-5v-turbo",
+      "last_verified": "2026-08-26"
+    }
+  },
+  {
+    "id": "glm-4.7",
+    "type": "language",
+    "family": "GLM-4.7",
+    "description": "GLM-4.7 series flagship with enhanced programming capabilities and more stable multi-step reasoning and execution.",
+    "capabilities": {
+      "reasoning": true,
+      "vision_input": false,
+      "image_output": false,
+      "image_edit": false,
+      "audio_input": false,
+      "audio_output": false,
+      "function_call": true,
+      "structured_output": true,
+      "web_search": false
+    },
+    "context": {
+      "context_window": 204800,
+      "max_input_tokens": 204800,
+      "max_output_tokens": 131072
+    },
+    "pricing": {
+      "input": 0.6,
+      "input_cache_hit": 0.11,
+      "output": 2.2,
+      "unit": "USD/M tokens"
+    },
+    "status": "active",
+    "source": {
+      "url": "https://docs.z.ai/guides/llm/glm-4.7",
+      "last_verified": "2026-08-26"
+    }
+  },
+  {
+    "id": "glm-4.7-flashx",
+    "type": "language",
+    "family": "GLM-4.7",
+    "description": "Low-cost fast variant of GLM-4.7 for high-volume workloads.",
+    "capabilities": {
+      "reasoning": true,
+      "vision_input": false,
+      "image_output": false,
+      "image_edit": false,
+      "audio_input": false,
+      "audio_output": false,
+      "function_call": true,
+      "structured_output": true,
+      "web_search": false
+    },
+    "context": {
+      "context_window": 204800,
+      "max_input_tokens": 204800,
+      "max_output_tokens": 131072
+    },
+    "pricing": {
+      "input": 0.07,
+      "input_cache_hit": 0.01,
+      "output": 0.4,
+      "unit": "USD/M tokens"
+    },
+    "status": "active",
+    "source": {
+      "url": "https://docs.z.ai/guides/llm/glm-4.7",
+      "last_verified": "2026-08-26"
+    }
+  },
+  {
+    "id": "glm-4.7-flash",
+    "type": "language",
+    "family": "GLM-4.7",
+    "description": "Free lightweight variant of GLM-4.7.",
+    "capabilities": {
+      "reasoning": true,
+      "vision_input": false,
+      "image_output": false,
+      "image_edit": false,
+      "audio_input": false,
+      "audio_output": false,
+      "function_call": true,
+      "structured_output": true,
+      "web_search": false
+    },
+    "context": {
+      "context_window": 204800,
+      "max_input_tokens": 204800,
+      "max_output_tokens": 131072
+    },
+    "pricing": {
+      "input": 0,
+      "output": 0,
+      "unit": "USD/M tokens"
+    },
+    "status": "active",
+    "source": {
+      "url": "https://docs.z.ai/guides/llm/glm-4.7",
+      "last_verified": "2026-08-26"
+    }
+  },
+  {
+    "id": "glm-4.6",
+    "type": "language",
+    "family": "GLM-4.6",
+    "description": "Comprehensive enhancements across real-world coding, long-context processing, reasoning, searching, writing, and agentic applications.",
+    "capabilities": {
+      "reasoning": true,
+      "vision_input": false,
+      "image_output": false,
+      "image_edit": false,
+      "audio_input": false,
+      "audio_output": false,
+      "function_call": true,
+      "structured_output": true,
+      "web_search": false
+    },
+    "context": {
+      "context_window": 204800,
+      "max_input_tokens": 204800,
+      "max_output_tokens": 131072
+    },
+    "pricing": {
+      "input": 0.6,
+      "input_cache_hit": 0.11,
+      "output": 2.2,
+      "unit": "USD/M tokens"
+    },
+    "status": "active",
+    "source": {
+      "url": "https://docs.z.ai/guides/llm/glm-4.6",
+      "last_verified": "2026-08-26"
+    }
+  },
+  {
+    "id": "glm-4.5",
+    "type": "language",
+    "family": "GLM-4.5",
+    "description": "Foundation model purpose-built for agent-oriented applications (355B total / 32B active parameters).",
+    "capabilities": {
+      "reasoning": true,
+      "vision_input": false,
+      "image_output": false,
+      "image_edit": false,
+      "audio_input": false,
+      "audio_output": false,
+      "function_call": true,
+      "structured_output": true,
+      "web_search": false
+    },
+    "context": {
+      "context_window": 131072,
+      "max_input_tokens": 131072,
+      "max_output_tokens": 98304
+    },
+    "pricing": {
+      "input": 0.6,
+      "input_cache_hit": 0.11,
+      "output": 2.2,
+      "unit": "USD/M tokens"
+    },
+    "status": "active",
+    "source": {
+      "url": "https://docs.z.ai/guides/llm/glm-4.5",
+      "last_verified": "2026-08-26"
+    }
+  },
+  {
+    "id": "glm-4.5-air",
+    "type": "language",
+    "family": "GLM-4.5",
+    "description": "Lightweight GLM-4.5 variant for agent-oriented applications (106B total / 12B active parameters).",
+    "capabilities": {
+      "reasoning": true,
+      "vision_input": false,
+      "image_output": false,
+      "image_edit": false,
+      "audio_input": false,
+      "audio_output": false,
+      "function_call": true,
+      "structured_output": true,
+      "web_search": false
+    },
+    "context": {
+      "context_window": 131072,
+      "max_input_tokens": 131072,
+      "max_output_tokens": 98304
+    },
+    "pricing": {
+      "input": 0.2,
+      "input_cache_hit": 0.03,
+      "output": 1.1,
+      "unit": "USD/M tokens"
+    },
+    "status": "active",
+    "source": {
+      "url": "https://docs.z.ai/guides/llm/glm-4.5",
+      "last_verified": "2026-08-26"
+    }
+  },
+  {
+    "id": "glm-4.5-x",
+    "type": "language",
+    "family": "GLM-4.5",
+    "description": "High-performance GLM-4.5 variant for demanding agent workloads.",
+    "capabilities": {
+      "reasoning": true,
+      "vision_input": false,
+      "image_output": false,
+      "image_edit": false,
+      "audio_input": false,
+      "audio_output": false,
+      "function_call": true,
+      "structured_output": true,
+      "web_search": false
+    },
+    "context": {
+      "context_window": 131072,
+      "max_input_tokens": 131072,
+      "max_output_tokens": 98304
+    },
+    "pricing": {
+      "input": 2.2,
+      "input_cache_hit": 0.45,
+      "output": 8.9,
+      "unit": "USD/M tokens"
+    },
+    "status": "active",
+    "source": {
+      "url": "https://docs.z.ai/guides/llm/glm-4.5",
+      "last_verified": "2026-08-26"
+    }
+  },
+  {
+    "id": "glm-4.5-airx",
+    "type": "language",
+    "family": "GLM-4.5",
+    "description": "High-performance lightweight GLM-4.5 variant balancing speed and capability.",
+    "capabilities": {
+      "reasoning": true,
+      "vision_input": false,
+      "image_output": false,
+      "image_edit": false,
+      "audio_input": false,
+      "audio_output": false,
+      "function_call": true,
+      "structured_output": true,
+      "web_search": false
+    },
+    "context": {
+      "context_window": 131072,
+      "max_input_tokens": 131072,
+      "max_output_tokens": 98304
+    },
+    "pricing": {
+      "input": 1.1,
+      "input_cache_hit": 0.22,
+      "output": 4.5,
+      "unit": "USD/M tokens"
+    },
+    "status": "active",
+    "source": {
+      "url": "https://docs.z.ai/guides/llm/glm-4.5",
+      "last_verified": "2026-08-26"
+    }
+  },
+  {
+    "id": "glm-4.5-flash",
+    "type": "language",
+    "family": "GLM-4.5",
+    "description": "Free lightweight GLM-4.5 variant.",
+    "capabilities": {
+      "reasoning": true,
+      "vision_input": false,
+      "image_output": false,
+      "image_edit": false,
+      "audio_input": false,
+      "audio_output": false,
+      "function_call": true,
+      "structured_output": true,
+      "web_search": false
+    },
+    "context": {
+      "context_window": 131072,
+      "max_input_tokens": 131072,
+      "max_output_tokens": 98304
+    },
+    "pricing": {
+      "input": 0,
+      "output": 0,
+      "unit": "USD/M tokens"
+    },
+    "status": "active",
+    "source": {
+      "url": "https://docs.z.ai/guides/llm/glm-4.5",
+      "last_verified": "2026-08-26"
+    }
+  },
+  {
+    "id": "glm-4.6v",
+    "type": "language",
+    "family": "GLM-4.6V",
+    "description": "Multimodal model integrating native function calling for the first time in the GLM-V series.",
+    "capabilities": {
+      "reasoning": true,
+      "vision_input": true,
+      "image_output": false,
+      "image_edit": false,
+      "audio_input": false,
+      "audio_output": false,
+      "function_call": true,
+      "structured_output": true,
+      "web_search": false
+    },
+    "context": {
+      "context_window": 131072,
+      "max_input_tokens": 131072,
+      "max_output_tokens": 32768
+    },
+    "pricing": {
+      "input": 0.3,
+      "input_cache_hit": 0.05,
+      "output": 0.9,
+      "unit": "USD/M tokens"
+    },
+    "status": "active",
+    "source": {
+      "url": "https://docs.z.ai/guides/vlm/glm-4.6v",
+      "last_verified": "2026-08-26"
+    }
+  },
+  {
+    "id": "glm-4.6v-flashx",
+    "type": "language",
+    "family": "GLM-4.6V",
+    "description": "Low-cost fast multimodal variant of GLM-4.6V.",
+    "capabilities": {
+      "reasoning": true,
+      "vision_input": true,
+      "image_output": false,
+      "image_edit": false,
+      "audio_input": false,
+      "audio_output": false,
+      "function_call": true,
+      "structured_output": true,
+      "web_search": false
+    },
+    "context": {
+      "context_window": 131072,
+      "max_input_tokens": 131072,
+      "max_output_tokens": 32768
+    },
+    "pricing": {
+      "input": 0.04,
+      "input_cache_hit": 0.004,
+      "output": 0.4,
+      "unit": "USD/M tokens"
+    },
+    "status": "active",
+    "source": {
+      "url": "https://docs.z.ai/guides/vlm/glm-4.6v",
+      "last_verified": "2026-08-26"
+    }
+  },
+  {
+    "id": "glm-4.6v-flash",
+    "type": "language",
+    "family": "GLM-4.6V",
+    "description": "Free lightweight multimodal variant of GLM-4.6V.",
+    "capabilities": {
+      "reasoning": true,
+      "vision_input": true,
+      "image_output": false,
+      "image_edit": false,
+      "audio_input": false,
+      "audio_output": false,
+      "function_call": true,
+      "structured_output": true,
+      "web_search": false
+    },
+    "context": {
+      "context_window": 131072,
+      "max_input_tokens": 131072,
+      "max_output_tokens": 32768
+    },
+    "pricing": {
+      "input": 0,
+      "output": 0,
+      "unit": "USD/M tokens"
+    },
+    "status": "active",
+    "source": {
+      "url": "https://docs.z.ai/guides/vlm/glm-4.6v",
+      "last_verified": "2026-08-26"
+    }
+  },
+  {
+    "id": "glm-4.5v",
+    "type": "language",
+    "family": "GLM-4.5V",
+    "description": "Visual reasoning model based on the MoE architecture (106B total / 12B active parameters).",
+    "capabilities": {
+      "reasoning": true,
+      "vision_input": true,
+      "image_output": false,
+      "image_edit": false,
+      "audio_input": false,
+      "audio_output": false,
+      "function_call": false,
+      "structured_output": false,
+      "web_search": false
+    },
+    "context": {
+      "max_output_tokens": 16384
+    },
+    "pricing": {
+      "input": 0.6,
+      "input_cache_hit": 0.11,
+      "output": 1.8,
+      "unit": "USD/M tokens"
+    },
+    "status": "active",
+    "source": {
+      "url": "https://docs.z.ai/guides/vlm/glm-4.5v",
+      "last_verified": "2026-08-26"
+    }
+  },
+  {
+    "id": "glm-4-32b-0414-128k",
+    "type": "language",
+    "family": "GLM-4",
+    "description": "Legacy open 32B GLM-4 model with 128K context.",
+    "capabilities": {
+      "reasoning": false,
+      "vision_input": false,
+      "image_output": false,
+      "image_edit": false,
+      "audio_input": false,
+      "audio_output": false,
+      "function_call": true,
+      "structured_output": false,
+      "web_search": false
+    },
+    "context": {
+      "context_window": 131072,
+      "max_input_tokens": 131072,
+      "max_output_tokens": 16384
+    },
+    "pricing": {
+      "input": 0.1,
+      "output": 0.1,
+      "unit": "USD/M tokens"
+    },
+    "status": "active",
+    "source": {
+      "url": "https://docs.z.ai/guides/overview/pricing",
+      "last_verified": "2026-08-26"
+    }
+  }
+]

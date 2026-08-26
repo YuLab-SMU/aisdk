@@ -269,6 +269,20 @@ test_that("Gemini model token limits match documented current values", {
   expect_equal(by_id[["gemini-2.0-flash"]]$context$max_output_tokens, 8192)
 })
 
+test_that("Moonshot Kimi K3 metadata matches the official API contract", {
+  models <- .all_models()[["moonshot"]]
+  by_id <- setNames(models, vapply(models, function(m) m$id, character(1)))
+  k3 <- by_id[["kimi-k3"]]
+
+  expect_true(is.list(k3))
+  expect_true(isTRUE(k3$capabilities$reasoning))
+  expect_true(isTRUE(k3$capabilities$vision_input))
+  expect_true(isTRUE(k3$capabilities$function_call))
+  expect_true(isTRUE(k3$capabilities$structured_output))
+  expect_equal(k3$context$context_window, 1048576)
+  expect_equal(k3$context$max_output_tokens, 1048576)
+})
+
 # ---- 7. Pricing validation ---------------------------------------------------
 
 test_that("pricing fields are valid when present", {

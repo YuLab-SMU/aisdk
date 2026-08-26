@@ -931,3 +931,25 @@ test_that("stream_text rejects a non-function on_event", {
     "must be a function"
   )
 })
+
+test_that("providers that preserve reasoning content keep the wire history field", {
+  messages <- aisdk:::build_messages_added(
+    messages = list(list(role = "user", content = "Question")),
+    initial_len = 1L,
+    final_text = "Answer",
+    final_reasoning = "Thoughts",
+    preserve_reasoning_content = TRUE
+  )
+
+  expect_equal(messages[[1]]$reasoning_content, "Thoughts")
+  expect_null(messages[[1]][["reasoning"]])
+
+  legacy_messages <- aisdk:::build_messages_added(
+    messages = list(list(role = "user", content = "Question")),
+    initial_len = 1L,
+    final_text = "Answer",
+    final_reasoning = "Thoughts"
+  )
+  expect_equal(legacy_messages[[1]]$reasoning, "Thoughts")
+  expect_null(legacy_messages[[1]][["reasoning_content"]])
+})

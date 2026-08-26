@@ -847,12 +847,12 @@ test_that("get_conversation / delete_conversation validate the id argument", {
   expect_error(provider$delete_conversation(NULL), "non-empty string")
 })
 
-test_that("reasoning_effort enum accepts none/minimal/xhigh and rejects typos", {
+test_that("reasoning_effort enum accepts standard and Kimi K3 values and rejects typos", {
   expect_error(
     aisdk:::normalize_model_runtime_options(list(call_options = list(reasoning_effort = "nope"))),
     "reasoning_effort"
   )
-  for (v in c("none", "minimal", "low", "medium", "high", "xhigh")) {
+  for (v in c("none", "minimal", "low", "medium", "high", "xhigh", "max")) {
     opts <- aisdk:::normalize_model_runtime_options(list(call_options = list(reasoning_effort = v)))
     expect_equal(opts$call_options$reasoning_effort, v)
   }

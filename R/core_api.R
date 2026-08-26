@@ -1398,7 +1398,11 @@ build_messages <- function(prompt, system = NULL) {
 }
 
 #' @keywords internal
-build_messages_added <- function(messages, initial_len, final_text = NULL, final_reasoning = NULL) {
+build_messages_added <- function(messages,
+                                 initial_len,
+                                 final_text = NULL,
+                                 final_reasoning = NULL,
+                                 preserve_reasoning_content = FALSE) {
   messages_added <- list()
   if (length(messages) > initial_len) {
     messages_added <- messages[(initial_len + 1):length(messages)]
@@ -1407,7 +1411,11 @@ build_messages_added <- function(messages, initial_len, final_text = NULL, final
   if (!is.null(final_text) && nzchar(final_text)) {
     final_message <- list(role = "assistant", content = final_text)
     if (!is.null(final_reasoning) && nzchar(final_reasoning)) {
-      final_message$reasoning <- final_reasoning
+      if (isTRUE(preserve_reasoning_content)) {
+        final_message$reasoning_content <- final_reasoning
+      } else {
+        final_message$reasoning <- final_reasoning
+      }
     }
     messages_added <- c(messages_added, list(final_message))
   }
