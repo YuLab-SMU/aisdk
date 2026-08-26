@@ -2,7 +2,7 @@
   {
     "id": "kimi-k3",
     "type": "language",
-    "description": "Kimi flagship model for long-horizon coding, knowledge work, reasoning, and multimodal understanding",
+    "description": "Kimi flagship model for long-horizon coding and end-to-end knowledge work, with a 1M-token context window",
     "family": "Kimi-K3",
     "capabilities": {
       "reasoning": true,
@@ -20,17 +20,83 @@
       "max_input_tokens": 1048576,
       "max_output_tokens": 1048576
     },
+    "pricing": {
+      "input": 3,
+      "input_cache_hit": 0.3,
+      "output": 15,
+      "unit": "USD/M tokens"
+    },
     "status": "active",
     "source": {
       "url": "https://platform.kimi.com/docs/guide/kimi-k3-quickstart",
-      "last_verified": "2026-07-31"
+      "last_verified": "2026-08-26"
+    }
+  },
+  {
+    "id": "kimi-k2.7-code",
+    "type": "language",
+    "description": "Kimi's most capable coding model to date, with reliable instruction following in long contexts; thinking-only",
+    "family": "Kimi-K2.7-Code",
+    "capabilities": {
+      "reasoning": true,
+      "vision_input": true,
+      "image_output": false,
+      "image_edit": false,
+      "audio_input": false,
+      "audio_output": false,
+      "function_call": true,
+      "structured_output": true,
+      "web_search": false
+    },
+    "context": {
+      "context_window": 262144,
+      "max_input_tokens": 262144,
+      "max_output_tokens": 32768
+    },
+    "pricing": {
+      "input": 0.95,
+      "input_cache_hit": 0.19,
+      "output": 4,
+      "unit": "USD/M tokens"
+    },
+    "status": "active",
+    "source": {
+      "url": "https://platform.kimi.com/docs/models",
+      "last_verified": "2026-08-26"
+    }
+  },
+  {
+    "id": "kimi-k2.7-code-highspeed",
+    "type": "language",
+    "description": "High-speed version of Kimi K2.7 Code, about 5-6x faster output (up to ~260 tokens/s in short contexts)",
+    "family": "Kimi-K2.7-Code",
+    "capabilities": {
+      "reasoning": true,
+      "vision_input": true,
+      "image_output": false,
+      "image_edit": false,
+      "audio_input": false,
+      "audio_output": false,
+      "function_call": true,
+      "structured_output": true,
+      "web_search": false
+    },
+    "context": {
+      "context_window": 262144,
+      "max_input_tokens": 262144,
+      "max_output_tokens": 32768
+    },
+    "status": "active",
+    "source": {
+      "url": "https://platform.kimi.com/docs/models",
+      "last_verified": "2026-08-26"
     }
   },
   {
     "id": "kimi-k2.6",
     "type": "language",
-    "description": "Kimi flagship multimodal model for agentic coding, long-context reasoning, and general agent tasks",
-    "family": "Kimi-K2.6",
+    "description": "Kimi general-purpose model supporting vision input, thinking and non-thinking modes, dialogue and agent tasks",
+    "family": "Kimi-K2",
     "capabilities": {
       "reasoning": true,
       "vision_input": true,
@@ -40,24 +106,30 @@
       "audio_output": false,
       "function_call": true,
       "structured_output": true,
-      "web_search": false
+      "web_search": true
     },
     "context": {
       "context_window": 262144,
       "max_input_tokens": 262144,
       "max_output_tokens": 32768
     },
+    "pricing": {
+      "input": 0.95,
+      "input_cache_hit": 0.16,
+      "output": 4,
+      "unit": "USD/M tokens"
+    },
     "status": "active",
     "source": {
       "url": "https://platform.kimi.com/docs/models",
-      "last_verified": "2026-05-10"
+      "last_verified": "2026-08-26"
     }
   },
   {
     "id": "kimi-k2.5",
     "type": "language",
-    "description": "Kimi K2.5 multimodal model for agent, coding, vision, thinking, and conversation tasks",
-    "family": "Kimi-K2.5",
+    "description": "Kimi K2.5 multimodal model for agent, coding, vision, thinking, and conversation tasks; shuts down 2026-08-31",
+    "family": "Kimi-K2",
     "capabilities": {
       "reasoning": true,
       "vision_input": true,
@@ -67,17 +139,23 @@
       "audio_output": false,
       "function_call": true,
       "structured_output": true,
-      "web_search": false
+      "web_search": true
     },
     "context": {
       "context_window": 262144,
       "max_input_tokens": 262144,
       "max_output_tokens": 32768
     },
-    "status": "active",
+    "pricing": {
+      "input": 0.6,
+      "input_cache_hit": 0.1,
+      "output": 3,
+      "unit": "USD/M tokens"
+    },
+    "status": "deprecated_2026-08-31",
     "source": {
       "url": "https://platform.kimi.com/docs/models",
-      "last_verified": "2026-05-10"
+      "last_verified": "2026-08-26"
     }
   },
   {
@@ -104,13 +182,13 @@
     "status": "deprecated_2026-05-25",
     "source": {
       "url": "https://platform.kimi.com/docs/models",
-      "last_verified": "2026-05-10"
+      "last_verified": "2026-08-26"
     }
   },
   {
     "id": "kimi-for-coding",
     "type": "language",
-    "description": "Stable Kimi Code membership model ID for coding agents; backend maps it to the latest coding model",
+    "description": "Kimi Code subscription model ID for coding agents; currently backed by Kimi K2.7 Code",
     "family": "Kimi-Code",
     "capabilities": {
       "reasoning": true,
@@ -131,13 +209,40 @@
     "status": "active",
     "source": {
       "url": "https://www.kimi.com/code/docs/en/",
-      "last_verified": "2026-05-10"
+      "last_verified": "2026-08-26"
+    }
+  },
+  {
+    "id": "kimi-for-coding-highspeed",
+    "type": "language",
+    "description": "High-speed Kimi Code subscription model ID; backed by Kimi K2.7 Code HighSpeed",
+    "family": "Kimi-Code",
+    "capabilities": {
+      "reasoning": true,
+      "vision_input": true,
+      "image_output": false,
+      "image_edit": false,
+      "audio_input": false,
+      "audio_output": false,
+      "function_call": true,
+      "structured_output": true,
+      "web_search": false
+    },
+    "context": {
+      "context_window": 262144,
+      "max_input_tokens": 262144,
+      "max_output_tokens": 32768
+    },
+    "status": "active",
+    "source": {
+      "url": "https://www.kimi.com/code/docs/en/",
+      "last_verified": "2026-08-26"
     }
   },
   {
     "id": "moonshot-v1-8k",
     "type": "language",
-    "description": "Moonshot V1 text generation model with 8k context",
+    "description": "Moonshot V1 text generation model with 8k context; shuts down 2026-08-31",
     "family": "Moonshot-V1",
     "capabilities": {
       "reasoning": false,
@@ -154,16 +259,21 @@
       "context_window": 8192,
       "max_input_tokens": 8192
     },
-    "status": "active",
+    "pricing": {
+      "input": 0.2,
+      "output": 2,
+      "unit": "USD/M tokens"
+    },
+    "status": "deprecated_2026-08-31",
     "source": {
       "url": "https://platform.kimi.com/docs/models",
-      "last_verified": "2026-05-10"
+      "last_verified": "2026-08-26"
     }
   },
   {
     "id": "moonshot-v1-32k",
     "type": "language",
-    "description": "Moonshot V1 text generation model with 32k context",
+    "description": "Moonshot V1 text generation model with 32k context; shuts down 2026-08-31",
     "family": "Moonshot-V1",
     "capabilities": {
       "reasoning": false,
@@ -180,16 +290,21 @@
       "context_window": 32768,
       "max_input_tokens": 32768
     },
-    "status": "active",
+    "pricing": {
+      "input": 1,
+      "output": 3,
+      "unit": "USD/M tokens"
+    },
+    "status": "deprecated_2026-08-31",
     "source": {
       "url": "https://platform.kimi.com/docs/models",
-      "last_verified": "2026-05-10"
+      "last_verified": "2026-08-26"
     }
   },
   {
     "id": "moonshot-v1-128k",
     "type": "language",
-    "description": "Moonshot V1 text generation model with 128k context",
+    "description": "Moonshot V1 text generation model with 128k context; shuts down 2026-08-31",
     "family": "Moonshot-V1",
     "capabilities": {
       "reasoning": false,
@@ -206,10 +321,15 @@
       "context_window": 131072,
       "max_input_tokens": 131072
     },
-    "status": "active",
+    "pricing": {
+      "input": 2,
+      "output": 5,
+      "unit": "USD/M tokens"
+    },
+    "status": "deprecated_2026-08-31",
     "source": {
       "url": "https://platform.kimi.com/docs/models",
-      "last_verified": "2026-05-10"
+      "last_verified": "2026-08-26"
     }
   }
 ]
