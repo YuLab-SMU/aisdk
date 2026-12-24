@@ -20,6 +20,61 @@ test_that("Computer.bash executes simple commands", {
   expect_equal(trimws(result$stdout), "hello world")
 })
 
+test_that("artifact discovery stays at the top level of the home directory", {
+  home <- withr::local_tempdir()
+  dir.create(file.path(home, "Library"))
+  plot <- file.path(home, "ggplot_demo.png")
+  file.create(plot, file.path(home, "Library", "unrelated"))
+
+  # Recursing into Library would exceed the two-entry budget.
+  expect_identical(
+    computer_file_snapshot(home, home = home, max_entries = 2L),
+    normalizePath(plot, winslash = "/")
+  )
+})
+
+test_that("artifact discovery skips cycles and links outside the project", {
+  skip_on_os("windows")
+  root <- withr::local_tempdir()
+  outside <- withr::local_tempdir()
+  dir.create(file.path(root, "plots"))
+  plot <- file.path(root, "plots", "plot.png")
+  file.create(plot, file.path(outside, "unrelated"))
+  skip_if_not(file.symlink(root, file.path(root, "plots", "loop")))
+  skip_if_not(file.symlink(outside, file.path(root, "linked")))
+
+  expect_identical(computer_file_snapshot(root), normalizePath(plot, winslash = "/"))
+})
+
+test_that("incomplete snapshots cannot turn old files into new artifacts", {
+  root <- withr::local_tempdir()
+  dir.create(file.path(root, "nested"))
+  file.create(file.path(root, "existing"))
+  snapshot <- computer_file_snapshot
+  expect_null(snapshot(root, max_dirs = 1L))
+  expect_null(snapshot(root, max_entries = 1L))
+
+  local_mocked_bindings(computer_file_snapshot = function(root) snapshot(root, max_entries = 1L))
+  comp <- Computer$new(working_dir = root)
+  result <- comp$execute_r_code("unlink('nested', recursive = TRUE); 42")
+  expect_false(result$error)
+  expect_equal(result$result, 42)
+  expect_identical(result$created_files, character(0))
+})
+
+test_that("bash and isolated R both report newly created nested files", {
+  skip_if(!nzchar(Sys.which("bash")))
+  root <- withr::local_tempdir()
+  comp <- Computer$new(working_dir = root)
+  shell <- comp$bash("mkdir plots && echo hello > plots/first.txt")
+  expect_false(shell$error)
+  expect_identical(shell$created_files, normalizePath(file.path(root, "plots", "first.txt"), winslash = "/"))
+
+  r <- comp$execute_r_code("writeLines('hello', 'plots/second.txt')")
+  expect_false(r$error)
+  expect_identical(r$created_files, normalizePath(file.path(root, "plots", "second.txt"), winslash = "/"))
+})
+
 test_that("Computer.bash handles command errors gracefully", {
   skip_on_cran()
   comp <- Computer$new(working_dir = tempdir(), sandbox_mode = "permissive")

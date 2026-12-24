@@ -16,6 +16,39 @@
 #' @name computer
 NULL
 
+# Artifact discovery is optional. A recursive list.files() follows directory
+# symlinks on Unix and can exhaust memory before a command's timeout starts.
+# Walk one level at a time. NULL means the snapshot is incomplete and must
+# not be used as a baseline for reporting new files.
+computer_file_snapshot <- function(root, home = "~", max_dirs = 128L, max_entries = 4096L) {
+  root <- normalizePath(root, winslash = "/", mustWork = TRUE)
+  shallow <- root %in% c(dirname(root), normalizePath(home, winslash = "/", mustWork = FALSE))
+  dirs <- root
+  files <- list()
+  i <- 1L
+  while (i <= length(dirs)) {
+    paths <- list.files(dirs[[i]], full.names = TRUE)
+    max_entries <- max_entries - length(paths)
+    if (max_entries < 0L) return(NULL)
+
+    # Sys.readlink cannot identify Windows junctions. On Windows compare
+    # against the resolved path under the already-normalized root instead.
+    if (.Platform$OS.type == "windows") {
+      paths <- paths[which(normalizePath(paths, winslash = "/", mustWork = FALSE) == paths)]
+    } else {
+      paths <- paths[which(Sys.readlink(paths) == "")]
+    }
+    is_dir <- file.info(paths, extra_cols = FALSE)$isdir
+    files[[i]] <- paths[which(!is_dir)]
+    if (shallow) break
+
+    dirs <- c(dirs, paths[which(is_dir)])
+    if (length(dirs) > max_dirs) return(NULL)
+    i <- i + 1L
+  }
+  unlist(files, use.names = FALSE)
+}
+
 #' @title Computer Class
 #' @description
 #' R6 class providing computer abstraction with atomic tools for file operations,
@@ -76,7 +109,6 @@ Computer <- R6::R6Class("Computer",
     bash = function(command, timeout_ms = 30000, capture_output = TRUE) {
       # Log execution
       private$log_execution("bash", list(command = command))
-      before_files <- private$list_files_snapshot()
 
       # Check sandbox restrictions: layer 1 is the hard blocklist (catastrophic
       # patterns are always refused), layer 2 is the approval gate (arbitrary
@@ -109,6 +141,7 @@ Computer <- R6::R6Class("Computer",
       # Execute command
       result <- tryCatch(
         {
+          before_files <- private$list_files_snapshot()
           proc <- processx::run(
             "bash",
             args = c("-c", command),
@@ -341,7 +374,6 @@ Computer <- R6::R6Class("Computer",
     execute_r_code = function(code, timeout_ms = 30000, capture_output = TRUE) {
       # Log execution
       private$log_execution("execute_r_code", list(code_length = nchar(code)))
-      before_files <- private$list_files_snapshot()
 
       # Check sandbox restrictions: hard blocklist first, then the approval gate
       # (the subprocess can still touch the filesystem and network, so strict
@@ -385,8 +417,9 @@ Computer <- R6::R6Class("Computer",
       # Execute in isolated process
       result <- tryCatch(
         {
+          before_files <- private$list_files_snapshot()
           callr::r(
-            function(code_str, wd, before_files) {
+            function(code_str, wd) {
               setwd(wd)
               state <- new.env(parent = emptyenv())
               state$messages <- character(0)
@@ -421,20 +454,12 @@ Computer <- R6::R6Class("Computer",
                 visible = visible,
                 output = output,
                 messages = state$messages,
-                warnings = state$warnings,
-                created_files = setdiff(
-                  {
-                    files <- list.files(wd, recursive = TRUE, full.names = TRUE, all.files = FALSE, no.. = TRUE)
-                    files[file.exists(files) & !dir.exists(files)]
-                  },
-                  before_files %||% character(0)
-                )
+                warnings = state$warnings
               )
             },
             args = list(
               code_str = code,
-              wd = self$working_dir,
-              before_files = before_files
+              wd = self$working_dir
             ),
             timeout = timeout_ms / 1000,
             show = FALSE,
@@ -478,7 +503,7 @@ Computer <- R6::R6Class("Computer",
           error = FALSE,
           messages = result$messages %||% character(0),
           warnings = result$warnings %||% character(0),
-          created_files = normalizePath(result$created_files %||% character(0), winslash = "/", mustWork = FALSE),
+          created_files = private$diff_created_files(before_files),
           execution_mode = "sandbox_exec"
         )
       }
@@ -500,19 +525,14 @@ Computer <- R6::R6Class("Computer",
   ),
   private = list(
     list_files_snapshot = function() {
-      if (!dir.exists(self$working_dir)) {
-        return(character(0))
-      }
-      files <- list.files(self$working_dir, recursive = TRUE, full.names = TRUE, all.files = FALSE, no.. = TRUE)
-      files[file.exists(files) & !dir.exists(files)]
+      tryCatch(computer_file_snapshot(self$working_dir), error = function(e) NULL)
     },
 
     diff_created_files = function(before_files) {
-      created <- setdiff(private$list_files_snapshot(), before_files %||% character(0))
-      if (length(created) == 0) {
-        return(character(0))
-      }
-      normalizePath(created, winslash = "/", mustWork = FALSE)
+      if (is.null(before_files)) return(character(0))
+      after_files <- private$list_files_snapshot()
+      if (is.null(after_files)) return(character(0))
+      setdiff(after_files, before_files)
     },
 
     read_text_file = function(path, encoding = "UTF-8") {
