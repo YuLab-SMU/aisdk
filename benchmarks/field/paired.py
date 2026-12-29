@@ -66,8 +66,11 @@ def replay(image, file, source, script, target):
     target.mkdir()
     with box(image,file,source) as cid:
         put(cid,"analysis.R",script)
+        # Consume the tail in the container. Closing the pipe at the cap
+        # would kill a verbose R script before it could write its results.
         proc = subprocess.run(["docker","exec",cid,"bash","-c",
-             'timeout -k 1 40 Rscript --vanilla analysis.R 2>&1 | head -c 12000; exit ${PIPESTATUS[0]}'],
+             'timeout -k 1 40 Rscript --vanilla analysis.R 2>&1 | '
+             '{ head -c 8000; tail -c 4000; }; exit ${PIPESTATUS[0]}'],
              capture_output=True, timeout=50)
         (target/"exit.txt").write_text(str(proc.returncode))
         (target/"replay.log").write_bytes(proc.stdout)

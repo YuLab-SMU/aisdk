@@ -50,13 +50,18 @@ this directory with `R_LIBS` set to the installed builds.
 ```sh
 work=$(mktemp -d)
 Rscript --vanilla data.R "$work/inputs"
-python3 -B verify_grader.py "$work/inputs"
+python3 -B verify_grader.py "$work/inputs" --image "$IMAGE"
 python3 -B paired.py "$work/inputs" "$work/runs" --image "$IMAGE" --workers 2
 python3 -B score.py "$work/inputs" "$work/runs" "$work/scores.csv"
 Rscript --vanilla transport.R "$work/runs" "$work/wire.csv"
 Rscript --vanilla handoff.R "$work/runs" "$work/scores.csv" "$work/review"
 Rscript --vanilla team.R --run
 ```
+
+The grader checks include two verbose scripts with different exit codes.
+The replay log keeps up to 12,000 bytes. For longer output the container
+retains the first 8,000 and last 4,000 bytes, draining the stream so the
+script can finish writing results and late errors remain visible.
 
 The full grid has 42 phase results. For a focused experiment use, for
 example, `--cases batting null3 --models qwen --arms isolated reserved`.

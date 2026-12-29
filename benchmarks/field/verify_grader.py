@@ -1,10 +1,31 @@
 """Regression checks on full reference tables. Never part of model scores."""
 from pathlib import Path
-import sys
+import argparse
 import tempfile
 import pandas as pd
 from matplotlib.figure import Figure
 from score import reference, compare_csv, controls, inspect_png
+
+
+def exercise_replay(root, work, image):
+    from paired import docker, replay
+    image = docker("image", "inspect", image, "--format", "{{.Id}}").decode().strip()
+    flights = (root/"flights/flights.rds").read_bytes()
+    # A verbose script must still reach its last write. Also preserve a
+    # genuine nonzero status after the capture limit has been reached.
+    script = b"""
+    flights <- readRDS("flights.rds")
+    write.csv(head(flights, 5000), stdout(), row.names = FALSE)
+    write.csv(table(flights$origin), "result.csv", row.names = FALSE)
+    cat("Flight counts written")
+    """
+    for code in (0, 7):
+        folder = work / str(code)
+        replay(image, "flights.rds", flights, script + f"quit(status={code})".encode(), folder)
+        assert (folder/"replay.log").stat().st_size == 12000
+        assert (folder/"replay.log").read_bytes().endswith(b"Flight counts written")
+        assert (folder/"exit.txt").read_text() == str(code)
+        assert pd.read_csv(folder/"result.csv").Freq.sum() == 336776
 
 
 def exercise_plot(table, path):
@@ -60,6 +81,12 @@ def exercise(root, path):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("inputs", type=Path)
+    parser.add_argument("--image", help="Also run high-output checks in this local container image.")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
-        exercise(Path(sys.argv[1]), Path(directory) / "table.csv")
+        exercise(args.inputs, Path(directory) / "table.csv")
+        if args.image:
+            exercise_replay(args.inputs, Path(directory), args.image)
     print("Grader regression checks passed.")

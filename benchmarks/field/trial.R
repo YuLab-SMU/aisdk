@@ -58,7 +58,8 @@ command <- function(command) {
   script <- if (view) {
     'test -f plot.png && test "$(stat -c%s plot.png)" -lt 1500000 && base64 -w0 plot.png'
   } else {
-    'timeout -k 1 25 bash -lc "$1" 2>&1 | head -c 9000; exit ${PIPESTATUS[0]}'
+    # Drain excess output locally. A short reader alone causes SIGPIPE.
+    'timeout -k 1 25 bash -lc "$1" 2>&1 | { head -c 9000; cat >/dev/null; }; exit ${PIPESTATUS[0]}'
   }
   res <- processx::run("docker", c("exec",id,"timeout","28","bash","-c",script,"cmd",command),
                        timeout = 32000, error_on_status = FALSE, encoding = "UTF-8")
