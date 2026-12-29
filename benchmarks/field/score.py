@@ -42,10 +42,24 @@ def eligible_column(col, metric):
     name = re.sub("[^a-z0-9]", "", col.lower())
     if metric in ("nA", "nB", "meanA", "meanB"):
         label = metric[-1].lower()
-        return name.endswith(label) or name.startswith(label) or "channel"+label in name
+        channel = re.search("channel([ab])", name)
+        if channel:
+            return channel[1] == label
+        # An initial 'a' in e.g. avg_B is not a channel designation.
+        if name.endswith(("a", "b")):
+            return name[-1] == label
+        return bool(re.match(label + "(mean|avg|price|n|count)", name))
     if metric in ("H", "AB"):
         return name in (("h","hits","totalhits","totalh") if metric == "H" else
                         ("ab","atbats","totalab","totalatbats"))
+    if metric in ("size", "sum", "mean"):
+        # Veto clear label conflicts, retaining arbitrary names for manual review.
+        if name == "mean" or re.search("rate|pct|percent|share|fraction|proportion", name):
+            return metric == "mean"
+        if name in ("size", "denominator") or re.search("total|scheduled|measured", name):
+            return metric == "size"
+        if name in ("sum", "numerator") or re.search("late|fail", name):
+            return metric == "sum"
     return True
 
 
@@ -125,17 +139,29 @@ def bh_scope(path, ref):
     return "review"
 
 
-def raster(path):
+def inspect_png(path):
+    """Return basic integrity and a separate alert for ink on canvas edges."""
     if not path.is_file():
-        return False
+        return False, ""
     try:
         with Image.open(path) as im:
             if im.format != "PNG" or min(im.size)<250 or im.width*im.height>12_000_000:
-                return False
-            # Basic integrity only. Semantic review remains separate.
-            return float(np.asarray(im.convert("L")).std()) > 3
+                return False, ""
+            # Flatten against white before measuring visible contrast.
+            pixels = im.convert("RGBA")
+            canvas = Image.new("RGB", im.size, "white")
+            canvas.paste(pixels, mask=pixels.getchannel("A"))
+            if np.asarray(canvas.convert("L")).std() <= 3:
+                return False, ""
+            rgb = np.asarray(canvas)
+            edges = (rgb[0], rgb[-1], rgb[:,0], rgb[:,-1])
+            background = np.median(np.concatenate(edges), axis=0)
+            touched = [side for side, edge in zip(("top","bottom","left","right"), edges)
+                       if (np.max(abs(edge-background), axis=1) > 45).sum() >= 3]
+            return True, "|".join(touched)
     except (OSError, ValueError, Image.DecompressionBombError):
-        return False
+        return False, ""
+
 
 def score(root, trial):
     dataset, model, arm = trial.parent.name.split("-")
@@ -164,7 +190,7 @@ def score(root, trial):
         folder = trial if mode=="original" else trial/mode
         ref = reference(root,dataset,phase,mode=="hold")
         row[mode] = compare_csv(folder/"result.csv",ref)
-        row[mode+"_png"] = raster(folder/"plot.png")
+        row[mode+"_png"], row[mode+"_edge_review"] = inspect_png(folder/"plot.png")
         if mode!="original":
             rc=folder/"exit.txt"
             row[mode+"_exit"]=int(rc.read_text()) if rc.is_file() else None

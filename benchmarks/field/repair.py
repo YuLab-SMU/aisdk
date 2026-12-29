@@ -2,11 +2,11 @@
 import argparse
 import concurrent.futures
 import hashlib
+import json
 import shutil
-import subprocess
 from pathlib import Path
 
-from paired import HERE, MODELS, FILES, RULES, QUESTIONS, box, collect, docker, put, replay
+from paired import HERE, MODELS, FILES, RULES, QUESTIONS, box, docker, put, replay, run_driver
 
 
 # Observed problem only. No target keys, figures, or expected conclusions.
@@ -18,10 +18,15 @@ CASES = {
     ("null3", "qwen", "null"): "Independent validation rejected the grouping keys.",
 }
 
+PLOTS = {
+    ("flights", "qwen", "revision"): "Axis labels and notes are clipped at the canvas edges and labels overlap.",
+    ("null3", "qwen", "null"): "Panel titles are cut off. Some labels overlap.",
+}
 
-def repair(case, inputs, previous, out, image):
+
+def repair(case, note, source_arm, inputs, previous, out, image):
     dataset, model, phase = case
-    previous_dir = previous / f"{dataset}-{model}-isolated" / phase
+    previous_dir = previous / f"{dataset}-{model}-{source_arm}" / phase
     target = out / f"{dataset}-{model}-reserved" / phase
     target.mkdir(parents=True)
     file = FILES["flights" if phase == "revision" else phase]
@@ -32,7 +37,7 @@ def repair(case, inputs, previous, out, image):
     prompt = QUESTIONS[phase]
     if phase == "revision":
         prompt = QUESTIONS["flights"] + " The stakeholder then asked for this change. " + prompt
-    question = " ".join((prompt, CASES[case], "Repair the project, rerun it and provide the corrected answer."))
+    question = " ".join((prompt, note, "Repair the project, rerun it and provide the corrected answer."))
     (target/"input.sha256").write_text(digest)
     (target/"rules.txt").write_text(RULES.replace("18 model turns", "14 model turns") + "\n")
     (target/"question.txt").write_text(question + "\n")
@@ -41,14 +46,9 @@ def repair(case, inputs, previous, out, image):
             src = previous_dir / name
             if src.is_file() and not src.is_symlink() and src.stat().st_size <= 2097152:
                 put(cid, name, src.read_bytes())
-        proc = subprocess.run(["Rscript", "--vanilla", str(out/"trial.R"), cid,
-                               "reserved", MODELS[model], str(target), "14", "8192"],
-                              capture_output=True, timeout=360)
-        (target/"driver.log").write_bytes(proc.stdout + proc.stderr)
-        (target/"driver.exit").write_text(str(proc.returncode))
-        proc.check_returncode()
-        print(case, proc.stdout.decode().strip(), flush=True)
-        collect(cid, target)
+        ok = run_driver(out/"trial.R", cid, "reserved", MODELS[model], target, 14, 8192)
+    if not ok:
+        raise RuntimeError(f"Failed driver for {case}, see driver.log")
     if (target/"analysis.R").is_file():
         code = (target/"analysis.R").read_bytes()
         replay(image, file, data, code, target/"clean")
@@ -62,12 +62,18 @@ if __name__ == "__main__":
         parser.add_argument(key, type=Path)
     parser.add_argument("--image", required=True)
     parser.add_argument("--workers", type=int, default=2)
+    parser.add_argument("--plots", action="store_true",
+                        help="Follow up on the two clipped charts from the repairs directory.")
     args = parser.parse_args()
+    cases, source = (PLOTS, "reserved") if args.plots else (CASES, "isolated")
     image = docker("image", "inspect", args.image, "--format", "{{.Id}}").decode().strip()
     args.out.mkdir(parents=True)
     shutil.copyfile(HERE/"trial.R", args.out/"trial.R")
-    (args.out/"image.txt").write_text(image + "\n")
+    manifest = dict(image=image, turns=14, max_tokens=8192, models=MODELS, source=source,
+                    jobs=[(d, m, "reserved", phase) for d, m, phase in cases])
+    (args.out/"manifest.json").write_text(json.dumps(manifest, indent=2))
     with concurrent.futures.ThreadPoolExecutor(args.workers) as pool:
-        jobs = [pool.submit(repair, c, args.inputs, args.previous, args.out, image) for c in CASES]
+        jobs = [pool.submit(repair, case, note, source, args.inputs, args.previous, args.out, image)
+                for case, note in cases.items()]
         for future in concurrent.futures.as_completed(jobs):
             future.result()

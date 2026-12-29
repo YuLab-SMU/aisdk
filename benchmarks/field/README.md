@@ -29,7 +29,7 @@ are negative controls. The cases and repetitions are correlated.
 
 Use development builds of the three aisdk packages. Install R packages
 `nycflights13`, `Lahman`, `ggplot2`, `stringi`, `jsonlite`, `processx` and
-`R6`. The host needs Python 3 with NumPy, pandas, Pillow and SciPy, plus
+`R6`. The host needs Python 3 with NumPy, pandas, Matplotlib, Pillow and SciPy, plus
 Git and Docker. Keep a sibling checkout of `aisdk.orchestration` with
 commit `a9228a75462a0c3321f413d5833372d35d9f3df6`.
 
@@ -66,6 +66,11 @@ changes in `--turns` or `--max-tokens` separately. Run `transport.R` in
 fresh R sessions against both installed versions to check the same original
 JSON payloads without running any commands.
 
+To study cold starts, use `--cases legacy --arms cli reserved --max-tokens 8192`
+and repeat in a new directory with `--early-check`. The latter adds a common
+instruction to run a minimal check by turn five. Review the command trace
+for compliance. Keep the two sets of results separate.
+
 The separate repair experiment starts from five observed failure cases in
 the original grid. It gives each worker the previous script, CSV and image
 when available, plus a short description of the check that failed. The
@@ -76,7 +81,13 @@ grid, review the selected cases and the failure descriptions first.
 ```sh
 python3 -B repair.py "$work/inputs" "$work/runs" "$work/repairs" --image "$IMAGE"
 python3 -B score.py "$work/inputs" "$work/repairs" "$work/repairs.csv"
+python3 -B repair.py "$work/inputs" "$work/repairs" "$work/plots" --image "$IMAGE" --plots
+python3 -B score.py "$work/inputs" "$work/plots" "$work/plots.csv"
 ```
+
+The optional last pair targets two charts that were visibly clipped after
+the first repairs. Verify that the feedback in `PLOTS` matches your images
+before using it. Review earlier and later images side by side.
 
 ## Interpreting the evidence
 
@@ -86,6 +97,12 @@ python3 -B score.py "$work/inputs" "$work/repairs" "$work/repairs.csv"
   nontrivial PNG. `clean_ok` additionally requires a successful script
   replay from only the raw input and the generated script. `reproducible`
   requires both. An extra marked pooled row must also be correct.
+- `original_edge_review` and the corresponding replay columns identify
+  edges with at least three pixels differing by more than 45 levels from
+  the median border color in one or more channels. This flags possible
+  clipping. Frames and intentional full-bleed plots can trigger it, and
+  overlap or clipping inside a panel can go undetected. Review the visible
+  image separately. Edge flags do not change the reproducibility score.
 - `hold_ok` measures transfer to another snapshot. A hard-coded input size
   guard can fail this without invalidating the original calculation.
 - For prices, review the full family of Welch tests and the scope of any

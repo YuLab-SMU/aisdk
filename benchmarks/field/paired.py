@@ -20,6 +20,9 @@ QUESTIONS = {
 }
 FILES = {"flights":"flights.rds", "batting":"Batting.csv", "null":"diamonds.csv"}
 LEGACY = "a9228a75462a0c3321f413d5833372d35d9f3df6"
+EARLY_CHECK = ("Work in small tested increments. By the fifth model turn, write a minimal runnable "
+               "check in analysis.R, run it and keep improving it with actual observations. "
+               "Use short targeted queries and avoid repeated source dumps. ")
 
 def call(args, **opts):
     return subprocess.run(args, check=True, capture_output=True, timeout=opts.pop("timeout",60), **opts).stdout
@@ -70,6 +73,20 @@ def replay(image, file, source, script, target):
         (target/"replay.log").write_bytes(proc.stdout)
         collect(cid,target)
 
+def run_driver(driver, cid, arm, model, folder, turns, max_tokens):
+    args = ["Rscript", "--vanilla", str(driver), cid, arm, model, str(folder),
+            str(turns), str(max_tokens)]
+    try:
+        result = subprocess.run(args, capture_output=True, timeout=360)
+        code, log = result.returncode, result.stdout + result.stderr
+    except subprocess.TimeoutExpired as exc:
+        code, log = 124, b"Runner timeout at 360s\n" + (exc.stderr or b"")
+    (folder/"driver.log").write_bytes(log)
+    (folder/"driver.exit").write_text(str(code))
+    print(folder.parent.name, folder.name, code, log[:300].decode(errors="replace").strip(), flush=True)
+    collect(cid, folder)
+    return code == 0 and (folder/"trace.json").is_file()
+
 def trial(config, dataset, key, arm):
     root = config.root
     dest = config.out / f"{dataset}-{key}-{arm}"
@@ -81,6 +98,8 @@ def trial(config, dataset, key, arm):
     data = (root/dataset/name).read_bytes() if name else call([
         "git","-C",str(HERE.parents[2]/"aisdk.orchestration"),"archive",LEGACY])
     rules = RULES.replace("18 model turns", f"{config.turns} model turns")
+    if config.early_check:
+        rules = rules.replace("Deliver a self-contained", EARLY_CHECK + "Deliver a self-contained")
     if case=="legacy":
         rules = rules.split("Deliver a self-contained")[0] + (
           "This is an unmodified package source tree. Dependencies may be unavailable. "
@@ -94,18 +113,7 @@ def trial(config, dataset, key, arm):
             (folder/"question.txt").write_text(QUESTIONS[phase]+"\n")
             (folder/"rules.txt").write_text(rules+"\n")
             (folder/"input.sha256").write_text(hashlib.sha256(data).hexdigest())
-            args = ["Rscript","--vanilla",str(config.driver),cid,arm,MODELS[key],str(folder),
-                    str(config.turns),str(config.max_tokens)]
-            try:
-                result = subprocess.run(args,capture_output=True,timeout=360)
-                (folder/"driver.log").write_bytes(result.stdout+result.stderr)
-                (folder/"driver.exit").write_text(str(result.returncode))
-                print(dataset,phase,result.stdout.decode().strip(),result.returncode,flush=True)
-            except subprocess.TimeoutExpired as exc:
-                (folder/"driver.exit").write_text("124")
-                (folder/"driver.log").write_bytes(b"Runner timeout at 360s\n" + (exc.stderr or b""))
-                print(dataset,phase,key,arm,"runner timeout",flush=True)
-            collect(cid,folder)
+            run_driver(config.driver, cid, arm, MODELS[key], folder, config.turns, config.max_tokens)
             if (folder/"analysis.R").is_file():
                 script=(folder/"analysis.R").read_bytes()
                 replay(config.image,name,data,script,folder/"clean")
@@ -125,9 +133,12 @@ if __name__=="__main__":
     p.add_argument("--arms",nargs="+",choices=["cli","isolated","reserved"],default=["cli","isolated"])
     p.add_argument("--turns",type=int,default=18)
     p.add_argument("--max-tokens",type=int,default=4096)
+    p.add_argument("--early-check", action="store_true",
+                   help="Ask both arms to run a first check by turn five.")
     cfg=p.parse_args()
-    if cfg.turns < 2 or cfg.max_tokens <= 0 or len(set(cfg.arms)) != len(cfg.arms):
-        p.error("Provide positive limits, at least two turns, and unique arms.")
+    if (cfg.turns < (5 if cfg.early_check else 2) or cfg.max_tokens <= 0 or cfg.workers < 1
+        or any(len(set(items)) != len(items) for items in (cfg.models, cfg.cases, cfg.arms))):
+        p.error("Provide positive limits, enough turns and distinct models, cases and arms.")
     cfg.out.mkdir(parents=True,exist_ok=True)
     cfg.image=docker("image","inspect",cfg.image,"--format","{{.Id}}").decode().strip()
     jobs=[]
@@ -137,6 +148,7 @@ if __name__=="__main__":
             if (i+j)%2: arms.reverse()
             jobs.extend((dataset,k,a) for a in arms)
     manifest = dict(image=cfg.image, turns=cfg.turns, max_tokens=cfg.max_tokens, models=MODELS,
+                    early_check=cfg.early_check,
                     jobs=[(d,m,a,phase) for d,m,a in jobs for phase in
                           (["flights","revision"] if d=="flights" else
                            ["null" if d.startswith("null") else d])])
