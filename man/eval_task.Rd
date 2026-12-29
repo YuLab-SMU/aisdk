@@ -4,25 +4,35 @@
 \alias{eval_task}
 \title{Define an Evaluation Task}
 \usage{
-eval_task(name, prompt, check, system = NULL, ...)
+eval_task(
+  name,
+  prompt,
+  check,
+  system = NULL,
+  ...,
+  required_tools = character()
+)
 }
 \arguments{
 \item{name}{A short task name.}
 
 \item{prompt}{The input prompt.}
 
-\item{check}{A function \verb{function(result)} returning TRUE on success.}
+\item{check}{A function returning TRUE on success or a named list of such
+functions. See \code{\link[=assess_agent_run]{assess_agent_run()}}.}
 
 \item{system}{Optional per-task system prompt.}
 
 \item{...}{Extra arguments passed to \code{generate_text()} for this task
 (e.g. \code{tools}, \code{max_steps}).}
+
+\item{required_tools}{Tools that must have executed successfully.}
 }
 \value{
 An \code{aisdk_eval_task} list.
 }
 \description{
 A single eval task: an input prompt plus a \code{check} that grades the run. The
-check receives the \code{generate_text()} result and returns \code{TRUE}/\code{FALSE} (or
-uses the \verb{expect_*} assertions, whose failure is caught as a fail).
+check receives the \code{generate_text()} result. Return TRUE after any
+assertions pass. Failed assertions and other errors fail the check.
 }

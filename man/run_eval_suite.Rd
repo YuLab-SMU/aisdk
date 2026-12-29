@@ -17,7 +17,7 @@ run_eval_suite(tasks, model = NULL, registry = NULL, ...)
 }
 \value{
 An \code{aisdk_eval_suite_result}: a list with \code{tasks} (per-task
-name/passed/total_tokens/cost_usd/steps), \code{pass_rate}, \code{n}, \code{passed},
+name/passed/total_tokens/cost_usd/steps and assessment details), \code{pass_rate}, \code{n}, \code{passed},
 \code{total_tokens}, \code{total_cost} and \code{usage_coverage}. Totals include known
 calls. Inspect \code{known_calls} and \code{priced_calls} against \code{model_calls}
 to identify incomplete totals.

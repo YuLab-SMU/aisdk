@@ -20,7 +20,9 @@ expect_tool_trajectory(
 \item{exact}{If TRUE, the called tool-name set must equal \code{names} exactly.}
 
 \item{ordered}{If TRUE, \code{names} must appear as an ordered subsequence of the
-actual call order (checks the agent called tools in the right order).}
+actual call order. With both flags TRUE the entire sequence must match,
+including duplicates. This checks requests. Use \code{\link[=assess_agent_run]{assess_agent_run()}} for
+successful executions.}
 
 \item{info}{Optional context for the failure message.}
 }

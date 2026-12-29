@@ -76,40 +76,18 @@ parse_tool_arguments <- function(args, tool_name = "unknown") {
     return(empty_args())
   }
 
-  # Case 4b: Try to repair common JSON issues before parsing
-  repaired_args <- repair_json_string(args_str)
-
-  # Case 4c: Try to parse as JSON with multi-layer fallback
+  # Decode valid payloads verbatim. In particular, the comma in an R
+  # subscript such as x[filter, ] is code, not a JSON trailing comma.
   result <- tryCatch(
-    # Model-generated arguments are JSON text, never a path or URL to read.
-    jsonlite::parse_json(repaired_args, simplifyVector = FALSE),
+    jsonlite::parse_json(args_str, simplifyVector = FALSE),
     error = function(e) {
-      # Fallback 1: Try advanced JSON repair
-      fixed_args <- fix_json(args_str)
       tryCatch(
-        jsonlite::parse_json(fixed_args, simplifyVector = FALSE),
+        jsonlite::parse_json(repair_json_string(args_str), simplifyVector = FALSE),
         error = function(e2) {
-          # Fallback 2: Try JavaScript object literal evaluation (like Opencode)
-          tryCatch(
-            {
-              # This handles cases like {key: "value"} without quotes on keys
-              # Convert to valid JSON first
-              js_to_json <- gsub("([{,])\\s*([a-zA-Z_][a-zA-Z0-9_]*)\\s*:", '\\1"\\2":', args_str)
-              js_to_json <- fix_json(js_to_json)
-              jsonlite::parse_json(js_to_json, simplifyVector = FALSE)
-            },
-            error = function(e3) {
-              # Log warning but don't fail
-              debug_log("parse_tool_arguments", list(
-                tool = tool_name,
-                raw = substr(args_str, 1, 100),
-                repaired = substr(repaired_args, 1, 100),
-                error = conditionMessage(e)
-              ))
-              # Return empty named list as fallback
-              empty_args()
-            }
-          )
+          debug_log("parse_tool_arguments", list(
+            tool = tool_name, raw = substr(args_str, 1, 100), error = conditionMessage(e)
+          ))
+          empty_args()
         }
       )
     }
@@ -169,44 +147,14 @@ repair_json_string <- function(json_str) {
     return("[]")
   }
 
-  # Replace single quotes with double quotes (common LLM mistake)
-  # But be careful not to replace apostrophes in strings
-  # Simple heuristic: replace 'key': with "key":
-  s <- gsub("'([^']+)'\\s*:", '"\\1":', s)
-
-  # Count braces to detect truncation
-  open_braces <- nchar(gsub("[^{]", "", s))
-  close_braces <- nchar(gsub("[^}]", "", s))
-  open_brackets <- nchar(gsub("[^\\[]", "", s))
-  close_brackets <- nchar(gsub("[^\\]]", "", s))
-
-  # Add missing closing braces/brackets
-  if (open_braces > close_braces) {
-    s <- paste0(s, paste(rep("}", open_braces - close_braces), collapse = ""))
-  }
-  if (open_brackets > close_brackets) {
-    s <- paste0(s, paste(rep("]", open_brackets - close_brackets), collapse = ""))
-  }
-
-  # Handle trailing comma before closing brace (common LLM mistake)
-  # e.g., {"a": 1,} -> {"a": 1}
-  s <- gsub(",\\s*}", "}", s)
-  s <- gsub(",\\s*\\]", "]", s)
-
-  # Handle unquoted keys (some models do this)
-  # This is a simple heuristic, not perfect
-  # e.g., {key: "value"} -> {"key": "value"}
-  s <- gsub("([{,])\\s*([a-zA-Z_][a-zA-Z0-9_]*)\\s*:", '\\1"\\2":', s)
-
-  # Handle truncated string values (missing closing quote)
-  # Count quotes - if odd number, add one at the end before closing brace
-  quote_count <- nchar(gsub('[^"]', "", s))
-  if (quote_count %% 2 == 1) {
-    # Find the last closing brace/bracket and insert quote before it
-    s <- gsub('([^"\\s])([}\\]])$', '\\1"\\2', s)
-  }
-
-  s
+  # Balance delimiters with the quote-aware state machine, then skip all
+  # quoted literals (including escaped quotes) when fixing JSON punctuation.
+  s <- fix_json(s)
+  quoted <- r"("(?:[^"\\]++|\\.)*"(*SKIP)(*F)|)"
+  s <- gsub(paste0(quoted, r"('([^']+)'\s*:)"), '"\\1":', s, perl = TRUE)
+  s <- gsub(paste0(quoted, r"(,\s*(?=[}\]]))"), "", s, perl = TRUE)
+  gsub(paste0(quoted, r"(([{,])\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*:)"),
+       '\\1"\\2":', s, perl = TRUE)
 }
 
 # ============================================================================

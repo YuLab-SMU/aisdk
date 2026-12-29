@@ -1,0 +1,115 @@
+# Each arm sees the same tools, prompt and container. Model-generated code
+# executes only inside the disposable offline container prepared by paired.py.
+suppressPackageStartupMessages(library(aisdk))
+argv <- commandArgs(TRUE)
+id <- argv[1]
+arm <- argv[2]
+model_id <- argv[3]
+path <- argv[4]
+task <- readLines(file.path(path, "question.txt"), warn = FALSE)
+rules <- paste(readLines(file.path(path, "rules.txt")), collapse = "\n")
+stopifnot(length(task) == 1L, arm %in% c("cli","isolated","reserved"), grepl("^[0-9a-f]{64}$",id))
+budget <- as.integer(argv[5L])
+output_limit <- as.integer(argv[6L])
+stopifnot(budget >= 2L, output_limit > 0L)
+limit <- 28L
+start <- proc.time()[["elapsed"]]
+left <- function() 300 - (proc.time()[["elapsed"]] - start)
+log <- new.env()
+log$actions <- list()
+log$requests <- list()
+log$image <- NULL
+log$views <- 0L
+gateway <- create_custom_provider("magpie", "http://127.0.0.1:3425/v1", supports_native_tools = TRUE)
+backend <- gateway$language_model(paste0("westlakehpc/", model_id))
+meter <- R6::R6Class("Meter", inherit = LanguageModelV1, public = list(
+  format_tool_result = function(tool_call_id, tool_name, result_content) {
+    backend$format_tool_result(tool_call_id, tool_name, result_content)
+  },
+  do_generate = function(params) {
+    if (length(log$requests) >= budget || left() <= 0) stop("model budget exhausted")
+    n <- length(log$requests) + 1L
+    log$requests[[n]] <- list(tokens = NA_real_, reason = "transport_error")
+    if (!is.null(log$image)) {
+      params$messages <- c(params$messages, list(list(role = "user", content = list(
+        list(type = "text", text = "The requested plot.png"),
+        list(type = "image_url", image_url = list(url = log$image))))))
+      log$image <- NULL
+      log$views <- log$views + 1L
+    }
+    params$total_timeout_seconds <- max(0.001, min(100, left()))
+    response <- backend$do_generate(params)
+    # The raw arm decodes wire arguments itself. Retain original JSON for
+    # an offline transport audit against both the old and the new parser.
+    original <- response$raw_response$choices[[1L]]$message$tool_calls
+    args <- lapply(original, function(x) x[["function"]]$arguments)
+    log$requests[[n]] <- list(tokens = response$usage$total_tokens, reason = response$finish_reason,
+                              payloads = args,
+                              text = response$text, requested = length(response$tool_calls))
+    response
+  }
+))$new(backend$provider, backend$model_id, backend$capabilities)
+
+command <- function(command) {
+  index <- length(log$actions) + 1L
+  if (index > limit || left() <= 0) stop("tool budget exhausted")
+  view <- identical(command, "view_plot")
+  # Bound output inside the sandbox before it reaches the host.
+  script <- if (view) {
+    'test -f plot.png && test "$(stat -c%s plot.png)" -lt 1500000 && base64 -w0 plot.png'
+  } else {
+    'timeout -k 1 25 bash -lc "$1" 2>&1 | head -c 9000; exit ${PIPESTATUS[0]}'
+  }
+  res <- processx::run("docker", c("exec",id,"timeout","28","bash","-c",script,"cmd",command),
+                       timeout = 32000, error_on_status = FALSE, encoding = "UTF-8")
+  output <- substr(res$stdout, 1L, 8000L)
+  if (view) {
+    if (res$status == 0 && startsWith(res$stdout, "iVBORw0KGgo")) {
+      log$image <- paste0("data:image/png;base64,", res$stdout)
+      output <- "Plot attached to next message."
+    } else output <- "No readable plot.png under 1.5 MB."
+  }
+  log$actions[[index]] <- list(command = command, status = res$status, output = output)
+  jsonlite::write_json(log$actions, file.path(path, "commands.json"), auto_unbox = TRUE)
+  if (res$status != 0) stop("Shell exited ", res$status, " ", substr(output,1,2000))
+  if (nzchar(output)) output else "exit 0"
+}
+shell <- tool("terminal","Run a Bash command in the project, or send exactly view_plot to inspect plot.png.",
+              z_object(command=z_string()), command, meta=list(delegatable=TRUE))
+bare <- function() {
+  messages <- list(list(role="system",content=rules), list(role="user",content=task))
+  for (i in seq_len(budget)) {
+    result <- meter$do_generate(list(messages=messages, temperature=0.7,
+                                     max_tokens=output_limit, tools=list(shell)))
+    if (!length(result$tool_calls)) {
+      ok <- identical(result$finish_reason, "stop") && nzchar(trimws(result$text))
+      return(list(status=if (ok) "completed" else "incomplete", text=result$text))
+    }
+    messages <- c(messages, list(result$raw_response$choices[[1L]]$message))
+    for (tc in result$raw_response$choices[[1L]]$message$tool_calls) {
+      response <- tryCatch({
+        fn <- tc[["function"]]
+        stopifnot(fn$name == "terminal")
+        command(jsonlite::parse_json(fn$arguments, simplifyVector = FALSE)$command)
+      }, error=function(e) paste("Tool error", conditionMessage(e)))
+      messages <- c(messages, list(meter$format_tool_result(tc$id, tc[["function"]]$name, response)))
+    }
+  }
+  list(status = "budget", text = "")
+}
+isolated <- function() {
+  worker <- create_agent("analyst", "Data analyst", model=meter, system_prompt=rules, tools=list(shell))
+  r <- worker$run_isolated(task, "terminal", max_turns=budget, max_tool_calls=limit,
+                           timeout=300, max_tokens=output_limit, reserve_final_turn=arm=="reserved")
+  list(status=r$task_state$status, text=r$text, decision=list(reason=r$decision$reason),
+       task_state=list(status=r$task_state$status), tool_attempts=r$tool_attempts)
+}
+answer <- tryCatch(if (arm == "cli") bare() else isolated(),
+                   error=function(e) list(status="error", error=conditionMessage(e), text=""))
+answer$seconds <- 300-left()
+answer$limits <- list(turns=budget, max_tokens=output_limit, tool_calls=limit, seconds=300L)
+answer$views <- log$views
+answer$requests <- log$requests
+jsonlite::write_json(answer, file.path(path,"trace.json"), auto_unbox=TRUE, pretty=TRUE, na="null")
+cat(arm, model_id, answer$status, length(log$requests), length(log$actions), log$views,
+    round(answer$seconds,2), substr(answer$error,1,200),"\n")

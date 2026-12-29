@@ -984,7 +984,19 @@ run_agent_runtime <- function(model,
           break
         }
 
-        params <- prepare_model_request(scope, model, c(list(messages = messages), base_params),
+        closing <- isTRUE(limits$reserve_final_turn) && length(all_tool_results) > 0L &&
+          (step + 1L >= limits$max_turns || length(scope$records) + 1L >= limits$max_model_calls)
+        request <- c(list(messages = messages), base_params)
+        if (closing) {
+          request$tools <- NULL
+          request$tool_choice <- NULL
+          request$messages <- c(messages, list(list(role = "user", content = paste(
+            "This is the last turn. No more tools are available.",
+            "Report the evidence obtained and explicitly identify any unfinished work.",
+            "Do not claim that unchecked results are verified."
+          ))))
+        }
+        params <- prepare_model_request(scope, model, request,
                                         "main", initial_messages_len)
         step <- step + 1L
         stream_log$step <- step
@@ -1118,6 +1130,16 @@ run_agent_runtime <- function(model,
         if (!is.null(provider_status)) {
           summarize <- FALSE
           decision <- terminal_decision(provider_status, result$finish_reason)
+          break
+        }
+        if (isTRUE(limits$strict_tools) && agent_runtime_has_tool_calls(result) &&
+            (closing || !length(tools))) {
+          decision <- new_agent_decision("blocked", reason = "tools_unavailable")
+          break
+        }
+        if (isTRUE(limits$strict_tools) && !agent_runtime_has_tool_calls(result) &&
+            !nzchar(trimws(result$text %||% "")) && length(all_tool_results)) {
+          decision <- new_agent_decision("blocked", reason = "empty_after_tools")
           break
         }
         if (text_tool_protocol_missing(result, awaiting_post_tool_protocol)) {

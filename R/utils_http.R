@@ -473,6 +473,38 @@ curl_option_available <- function(option_name) {
   option_name %in% names(curl::curl_options())
 }
 
+# A request's total budget covers all attempts, waits and fallback routes.
+# Use elapsed time so a wall-clock adjustment cannot renew the budget.
+http_elapsed <- function() proc.time()[["elapsed"]]
+
+http_deadline <- function(timeout_seconds, total_timeout_seconds) {
+  total <- resolve_request_timeout_config(timeout_seconds, total_timeout_seconds)$total_timeout_seconds
+  if (!is.null(total)) http_elapsed() + total
+}
+
+http_remaining <- function(deadline, wait = 0) {
+  if (is.null(deadline)) return(NULL)
+  left <- deadline - http_elapsed()
+  # curl uses milliseconds. Rounding a positive remainder to zero can
+  # accidentally disable the transport timeout.
+  if (left - wait < 0.001) {
+    rlang::abort("API request timed out within its total retry budget.",
+                 class = c("aisdk_api_timeout_error", "aisdk_api_error"))
+  }
+  left
+}
+
+http_retry_wait <- function(delay_ms, deadline) {
+  seconds <- apply_backoff_jitter(delay_ms) / 1000
+  http_remaining(deadline, seconds)
+  Sys.sleep(seconds)
+}
+
+http_attempt_config <- function(config, deadline) {
+  if (!is.null(deadline)) config$total_timeout_seconds <- http_remaining(deadline)
+  config
+}
+
 apply_request_timeout_config <- function(req, timeout_config) {
   if (!is.null(timeout_config$total_timeout_seconds)) {
     req <- httr2::req_timeout(req, timeout_config$total_timeout_seconds)
@@ -519,7 +551,7 @@ safe_parse_api_error_body <- function(error_body) {
   }
 
   tryCatch(
-    jsonlite::fromJSON(error_body, simplifyVector = FALSE),
+    jsonlite::parse_json(error_body, simplifyVector = FALSE),
     error = function(...) NULL
   )
 }
@@ -775,7 +807,8 @@ apply_idempotency_key <- function(headers) {
 #' @param initial_delay_ms Initial delay in milliseconds (default: 2000).
 #' @param backoff_factor Multiplier for delay on each retry (default: 2).
 #' @param timeout_seconds Legacy alias for `total_timeout_seconds`.
-#' @param total_timeout_seconds Optional total request timeout in seconds.
+#' @param total_timeout_seconds Optional total request timeout in seconds,
+#'   shared across retries, backoff and failover routes.
 #'   Defaults to `getOption("aisdk.http_total_timeout_seconds")`, then
 #'   `AISDK_HTTP_TOTAL_TIMEOUT_SECONDS`, then legacy
 #'   `aisdk.http_timeout_seconds` / `AISDK_HTTP_TIMEOUT_SECONDS`. No total
@@ -802,6 +835,7 @@ post_to_api <- function(url, headers, body,
                         first_byte_timeout_seconds = NULL,
                         connect_timeout_seconds = NULL,
                         idle_timeout_seconds = NULL) {
+  deadline <- http_deadline(timeout_seconds, total_timeout_seconds)
   urls <- normalize_api_url_candidates(url)
   if (length(urls) == 0) {
     rlang::abort("`url` must contain at least one non-empty API endpoint URL.")
@@ -818,7 +852,7 @@ post_to_api <- function(url, headers, body,
       initial_delay_ms = initial_delay_ms,
       backoff_factor = backoff_factor,
       timeout_seconds = timeout_seconds,
-      total_timeout_seconds = total_timeout_seconds,
+      total_timeout_seconds = http_remaining(deadline),
       first_byte_timeout_seconds = first_byte_timeout_seconds,
       connect_timeout_seconds = connect_timeout_seconds,
       idle_timeout_seconds = idle_timeout_seconds
@@ -847,12 +881,13 @@ post_to_api <- function(url, headers, body,
   repeat {
     attempt <- attempt + 1
 
-    tryCatch(
+    # Return the next delay from either branch, including the error handler.
+    delay_ms <- tryCatch(
       {
         req <- httr2::request(url)
         req <- httr2::req_headers(req, !!!headers)
         req <- prepare_json_post_request(req, body)
-        req <- apply_request_timeout_config(req, timeout_config)
+        req <- apply_request_timeout_config(req, http_attempt_config(timeout_config, deadline))
         req <- httr2::req_error(req, is_error = function(resp) FALSE) # Handle errors manually
 
         resp <- perform_request(req)
@@ -873,12 +908,12 @@ post_to_api <- function(url, headers, body,
 
           # Try to parse JSON with repair fallback
           return(tryCatch(
-            jsonlite::fromJSON(resp_text, simplifyVector = FALSE),
+            jsonlite::parse_json(resp_text, simplifyVector = FALSE),
             error = function(e) {
               # Try to repair and re-parse
               repaired <- fix_json(resp_text)
               tryCatch(
-                jsonlite::fromJSON(repaired, simplifyVector = FALSE),
+                jsonlite::parse_json(repaired, simplifyVector = FALSE),
                 error = function(e2) {
                   # Return raw text wrapped in a list as last resort
                   list(`_raw_response` = resp_text)
@@ -904,20 +939,21 @@ post_to_api <- function(url, headers, body,
           )
 
           message(sprintf("Retrying in %d ms (attempt %d/%d)...", as.integer(delay_ms), attempt, max_retries + 1))
-          Sys.sleep(apply_backoff_jitter(delay_ms) / 1000)
-          delay_ms <- delay_ms * backoff_factor
+          http_retry_wait(delay_ms, deadline)
+          delay_ms * backoff_factor
         }
       },
       error = function(e) {
         if (inherits(e, "aisdk_api_error")) {
           rlang::cnd_signal(e)
         }
+        http_remaining(deadline)
         if (attempt > max_retries) {
           abort_retry_api_error(url = url, error = e)
         }
         message(sprintf("Network error, retrying in %d ms...", delay_ms))
-        Sys.sleep(apply_backoff_jitter(delay_ms) / 1000)
-        delay_ms <- delay_ms * backoff_factor
+        http_retry_wait(delay_ms, deadline)
+        delay_ms * backoff_factor
       }
     )
   }
@@ -933,6 +969,7 @@ post_to_api_failover <- function(urls, headers, body,
                                  first_byte_timeout_seconds = NULL,
                                  connect_timeout_seconds = NULL,
                                  idle_timeout_seconds = NULL) {
+  deadline <- http_deadline(timeout_seconds, total_timeout_seconds)
   urls <- order_api_url_candidates(urls)
   last_error <- NULL
 
@@ -941,6 +978,7 @@ post_to_api_failover <- function(urls, headers, body,
   headers <- apply_idempotency_key(headers)
 
   for (candidate in urls) {
+    remaining <- http_remaining(deadline)
     result <- tryCatch(
       post_to_api(
         url = candidate,
@@ -950,7 +988,7 @@ post_to_api_failover <- function(urls, headers, body,
         initial_delay_ms = initial_delay_ms,
         backoff_factor = backoff_factor,
         timeout_seconds = timeout_seconds,
-        total_timeout_seconds = total_timeout_seconds,
+        total_timeout_seconds = remaining,
         first_byte_timeout_seconds = first_byte_timeout_seconds,
         connect_timeout_seconds = connect_timeout_seconds,
         idle_timeout_seconds = idle_timeout_seconds
@@ -1006,6 +1044,7 @@ post_multipart_to_api <- function(url, headers, body,
                                   first_byte_timeout_seconds = NULL,
                                   connect_timeout_seconds = NULL,
                                   idle_timeout_seconds = NULL) {
+  deadline <- http_deadline(timeout_seconds, total_timeout_seconds)
   urls <- normalize_api_url_candidates(url)
   if (length(urls) == 0) {
     rlang::abort("`url` must contain at least one non-empty API endpoint URL.")
@@ -1019,7 +1058,7 @@ post_multipart_to_api <- function(url, headers, body,
       initial_delay_ms = initial_delay_ms,
       backoff_factor = backoff_factor,
       timeout_seconds = timeout_seconds,
-      total_timeout_seconds = total_timeout_seconds,
+      total_timeout_seconds = http_remaining(deadline),
       first_byte_timeout_seconds = first_byte_timeout_seconds,
       connect_timeout_seconds = connect_timeout_seconds,
       idle_timeout_seconds = idle_timeout_seconds
@@ -1046,12 +1085,13 @@ post_multipart_to_api <- function(url, headers, body,
   repeat {
     attempt <- attempt + 1
 
-    tryCatch(
+    # Return the next delay from either branch, including the error handler.
+    delay_ms <- tryCatch(
       {
         req <- httr2::request(url)
         req <- httr2::req_headers(req, !!!headers)
         req <- prepare_multipart_post_request(req, body)
-        req <- apply_request_timeout_config(req, timeout_config)
+        req <- apply_request_timeout_config(req, http_attempt_config(timeout_config, deadline))
         req <- httr2::req_error(req, is_error = function(resp) FALSE)
 
         resp <- perform_request(req)
@@ -1069,11 +1109,11 @@ post_multipart_to_api <- function(url, headers, body,
           }
 
           return(tryCatch(
-            jsonlite::fromJSON(resp_text, simplifyVector = FALSE),
+            jsonlite::parse_json(resp_text, simplifyVector = FALSE),
             error = function(e) {
               repaired <- fix_json(resp_text)
               tryCatch(
-                jsonlite::fromJSON(repaired, simplifyVector = FALSE),
+                jsonlite::parse_json(repaired, simplifyVector = FALSE),
                 error = function(e2) list(`_raw_response` = resp_text)
               )
             }
@@ -1094,19 +1134,20 @@ post_multipart_to_api <- function(url, headers, body,
         )
 
         message(sprintf("Retrying in %d ms (attempt %d/%d)...", as.integer(delay_ms), attempt, max_retries + 1))
-        Sys.sleep(apply_backoff_jitter(delay_ms) / 1000)
-        delay_ms <- delay_ms * backoff_factor
+        http_retry_wait(delay_ms, deadline)
+        delay_ms * backoff_factor
       },
       error = function(e) {
         if (inherits(e, "aisdk_api_error")) {
           rlang::cnd_signal(e)
         }
+        http_remaining(deadline)
         if (attempt > max_retries) {
           abort_retry_api_error(url = url, error = e)
         }
         message(sprintf("Network error, retrying in %d ms...", delay_ms))
-        Sys.sleep(apply_backoff_jitter(delay_ms) / 1000)
-        delay_ms <- delay_ms * backoff_factor
+        http_retry_wait(delay_ms, deadline)
+        delay_ms * backoff_factor
       }
     )
   }
@@ -1122,10 +1163,12 @@ post_multipart_to_api_failover <- function(urls, headers, body,
                                            first_byte_timeout_seconds = NULL,
                                            connect_timeout_seconds = NULL,
                                            idle_timeout_seconds = NULL) {
+  deadline <- http_deadline(timeout_seconds, total_timeout_seconds)
   urls <- order_api_url_candidates(urls)
   last_error <- NULL
 
   for (candidate in urls) {
+    remaining <- http_remaining(deadline)
     result <- tryCatch(
       post_multipart_to_api(
         url = candidate,
@@ -1135,7 +1178,7 @@ post_multipart_to_api_failover <- function(urls, headers, body,
         initial_delay_ms = initial_delay_ms,
         backoff_factor = backoff_factor,
         timeout_seconds = timeout_seconds,
-        total_timeout_seconds = total_timeout_seconds,
+        total_timeout_seconds = remaining,
         first_byte_timeout_seconds = first_byte_timeout_seconds,
         connect_timeout_seconds = connect_timeout_seconds,
         idle_timeout_seconds = idle_timeout_seconds
@@ -1177,6 +1220,7 @@ request_json_from_api <- function(url, headers, method = "GET", body = NULL,
                                   first_byte_timeout_seconds = NULL,
                                   connect_timeout_seconds = NULL,
                                   idle_timeout_seconds = NULL) {
+  deadline <- http_deadline(timeout_seconds, total_timeout_seconds)
   urls <- normalize_api_url_candidates(url)
   if (length(urls) == 0) {
     rlang::abort("`url` must contain at least one non-empty API endpoint URL.")
@@ -1186,6 +1230,7 @@ request_json_from_api <- function(url, headers, method = "GET", body = NULL,
     urls <- order_api_url_candidates(urls)
     last_error <- NULL
     for (candidate in urls) {
+      remaining <- http_remaining(deadline)
       result <- tryCatch(
         request_json_from_api(
           url = candidate,
@@ -1196,7 +1241,7 @@ request_json_from_api <- function(url, headers, method = "GET", body = NULL,
           initial_delay_ms = initial_delay_ms,
           backoff_factor = backoff_factor,
           timeout_seconds = timeout_seconds,
-          total_timeout_seconds = total_timeout_seconds,
+          total_timeout_seconds = remaining,
           first_byte_timeout_seconds = first_byte_timeout_seconds,
           connect_timeout_seconds = connect_timeout_seconds,
           idle_timeout_seconds = idle_timeout_seconds
@@ -1237,7 +1282,8 @@ request_json_from_api <- function(url, headers, method = "GET", body = NULL,
 
   repeat {
     attempt <- attempt + 1L
-    tryCatch(
+    # Return the next delay from either branch, including the error handler.
+    delay_ms <- tryCatch(
       {
         req <- httr2::request(url)
         req <- httr2::req_headers(req, !!!headers)
@@ -1245,7 +1291,7 @@ request_json_from_api <- function(url, headers, method = "GET", body = NULL,
         if (!is.null(body) && length(body) > 0) {
           req <- httr2::req_body_json(req, body, auto_unbox = TRUE)
         }
-        req <- apply_request_timeout_config(req, timeout_config)
+        req <- apply_request_timeout_config(req, http_attempt_config(timeout_config, deadline))
         req <- httr2::req_error(req, is_error = function(resp) FALSE)
 
         resp <- perform_request(req)
@@ -1256,7 +1302,7 @@ request_json_from_api <- function(url, headers, method = "GET", body = NULL,
           if (!nzchar(trimws(resp_text %||% ""))) {
             return(list())
           }
-          return(jsonlite::fromJSON(resp_text, simplifyVector = FALSE))
+          return(jsonlite::parse_json(resp_text, simplifyVector = FALSE))
         }
 
         if (!api_status_retryable(status) || attempt > max_retries) {
@@ -1270,19 +1316,20 @@ request_json_from_api <- function(url, headers, method = "GET", body = NULL,
           fallback_ms = delay_ms
         )
         message(sprintf("Retrying in %d ms (attempt %d/%d)...", as.integer(delay_ms), attempt, max_retries + 1))
-        Sys.sleep(apply_backoff_jitter(delay_ms) / 1000)
-        delay_ms <- delay_ms * backoff_factor
+        http_retry_wait(delay_ms, deadline)
+        delay_ms * backoff_factor
       },
       error = function(e) {
         if (inherits(e, "aisdk_api_error")) {
           rlang::cnd_signal(e)
         }
+        http_remaining(deadline)
         if (attempt > max_retries) {
           abort_retry_api_error(url = url, error = e)
         }
         message(sprintf("Network error, retrying in %d ms...", delay_ms))
-        Sys.sleep(apply_backoff_jitter(delay_ms) / 1000)
-        delay_ms <- delay_ms * backoff_factor
+        http_retry_wait(delay_ms, deadline)
+        delay_ms * backoff_factor
       }
     )
   }
@@ -1302,7 +1349,8 @@ request_json_from_api <- function(url, headers, method = "GET", body = NULL,
 #' @param initial_delay_ms Initial delay in milliseconds (default: 2000).
 #' @param backoff_factor Multiplier for delay on each retry (default: 2).
 #' @param timeout_seconds Legacy alias for `total_timeout_seconds`.
-#' @param total_timeout_seconds Optional total stream timeout in seconds.
+#' @param total_timeout_seconds Optional total stream timeout in seconds,
+#'   shared across retries, backoff and failover routes.
 #'   Defaults to `getOption("aisdk.http_total_timeout_seconds")`, then
 #'   `AISDK_HTTP_TOTAL_TIMEOUT_SECONDS`, then legacy
 #'   `aisdk.http_timeout_seconds` / `AISDK_HTTP_TIMEOUT_SECONDS`. Streams do
@@ -1327,6 +1375,7 @@ stream_from_api <- function(url, headers, body, callback,
                             first_byte_timeout_seconds = NULL,
                             connect_timeout_seconds = NULL,
                             idle_timeout_seconds = NULL) {
+  deadline <- http_deadline(timeout_seconds, total_timeout_seconds)
   urls <- normalize_api_url_candidates(url)
   if (length(urls) == 0) {
     rlang::abort("`url` must contain at least one non-empty API endpoint URL.")
@@ -1341,7 +1390,7 @@ stream_from_api <- function(url, headers, body, callback,
       initial_delay_ms = initial_delay_ms,
       backoff_factor = backoff_factor,
       timeout_seconds = timeout_seconds,
-      total_timeout_seconds = total_timeout_seconds,
+      total_timeout_seconds = http_remaining(deadline),
       first_byte_timeout_seconds = first_byte_timeout_seconds,
       connect_timeout_seconds = connect_timeout_seconds,
       idle_timeout_seconds = idle_timeout_seconds
@@ -1367,7 +1416,6 @@ stream_from_api <- function(url, headers, body, callback,
   req <- httr2::request(url)
   req <- httr2::req_headers(req, !!!headers)
   req <- prepare_json_post_request(req, body)
-  req <- apply_request_timeout_config(req, timeout_config)
   req <- httr2::req_error(req, is_error = function(resp) FALSE) # Handle errors manually
 
   attempt <- 0
@@ -1384,7 +1432,8 @@ stream_from_api <- function(url, headers, body, callback,
     on.exit(stream_response_close(resp), add = TRUE)
 
     # Establish connection
-    resp <- stream_perform_connection(req)
+    attempt_req <- apply_request_timeout_config(req, http_attempt_config(timeout_config, deadline))
+    resp <- stream_perform_connection(attempt_req)
 
     # Check status code immediately
     status <- stream_response_status(resp)
@@ -1469,7 +1518,7 @@ stream_from_api <- function(url, headers, body, callback,
           # Parse JSON data with repair fallback
           tryCatch(
             {
-              data <- jsonlite::fromJSON(event$data, simplifyVector = FALSE)
+              data <- jsonlite::parse_json(event$data, simplifyVector = FALSE)
               # Pass parsed data to callback
               callback(data, done = FALSE)
               stream_state$delivered_events <- TRUE
@@ -1479,7 +1528,7 @@ stream_from_api <- function(url, headers, body, callback,
               tryCatch(
                 {
                   repaired_data <- fix_json(event$data)
-                  data <- jsonlite::fromJSON(repaired_data, simplifyVector = FALSE)
+                  data <- jsonlite::parse_json(repaired_data, simplifyVector = FALSE)
                   callback(data, done = FALSE)
                   stream_state$delivered_events <- TRUE
                 },
@@ -1530,12 +1579,13 @@ stream_from_api <- function(url, headers, body, callback,
 
     if (retryable_start_failure && attempt <= max_retries) {
       message(sprintf("Network error, retrying stream in %d ms...", delay_ms))
-      Sys.sleep(apply_backoff_jitter(delay_ms) / 1000)
+      http_retry_wait(delay_ms, deadline)
       delay_ms <- delay_ms * backoff_factor
       next
     }
 
     if (retryable_start_failure) {
+      http_remaining(deadline)
       abort_retry_api_error(url = url, error = attempt_result)
     }
 
@@ -1553,10 +1603,12 @@ stream_from_api_failover <- function(urls, headers, body, callback,
                                      first_byte_timeout_seconds = NULL,
                                      connect_timeout_seconds = NULL,
                                      idle_timeout_seconds = NULL) {
+  deadline <- http_deadline(timeout_seconds, total_timeout_seconds)
   urls <- order_api_url_candidates(urls)
   last_error <- NULL
 
   for (candidate in urls) {
+    remaining <- http_remaining(deadline)
     result <- tryCatch(
       stream_from_api(
         url = candidate,
@@ -1567,7 +1619,7 @@ stream_from_api_failover <- function(urls, headers, body, callback,
         initial_delay_ms = initial_delay_ms,
         backoff_factor = backoff_factor,
         timeout_seconds = timeout_seconds,
-        total_timeout_seconds = total_timeout_seconds,
+        total_timeout_seconds = remaining,
         first_byte_timeout_seconds = first_byte_timeout_seconds,
         connect_timeout_seconds = connect_timeout_seconds,
         idle_timeout_seconds = idle_timeout_seconds

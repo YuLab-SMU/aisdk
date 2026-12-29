@@ -37,7 +37,8 @@ before any stream chunk has been delivered (default: 5).}
 
 \item{timeout_seconds}{Legacy alias for \code{total_timeout_seconds}.}
 
-\item{total_timeout_seconds}{Optional total stream timeout in seconds.
+\item{total_timeout_seconds}{Optional total stream timeout in seconds,
+shared across retries, backoff and failover routes.
 Defaults to \code{getOption("aisdk.http_total_timeout_seconds")}, then
 \code{AISDK_HTTP_TOTAL_TIMEOUT_SECONDS}, then legacy
 \code{aisdk.http_timeout_seconds} / \code{AISDK_HTTP_TIMEOUT_SECONDS}. Streams do

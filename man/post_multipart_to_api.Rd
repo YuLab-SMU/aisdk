@@ -33,7 +33,8 @@ post_multipart_to_api(
 
 \item{timeout_seconds}{Legacy alias for \code{total_timeout_seconds}.}
 
-\item{total_timeout_seconds}{Optional total request timeout in seconds.
+\item{total_timeout_seconds}{Optional total request timeout in seconds,
+shared across retries, backoff and failover routes.
 Defaults to \code{getOption("aisdk.http_total_timeout_seconds")}, then
 \code{AISDK_HTTP_TOTAL_TIMEOUT_SECONDS}, then legacy
 \code{aisdk.http_timeout_seconds} / \code{AISDK_HTTP_TIMEOUT_SECONDS}. No total

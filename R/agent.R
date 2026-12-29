@@ -171,10 +171,13 @@ Agent <- R6::R6Class(
     #'   allowed tool. Its successful, non-empty string result becomes the
     #'   answer without another model call. Use only for tools whose entire
     #'   text output is safe to disclose. Other outcomes block the task.
+    #' @param reserve_final_turn If TRUE, after using tools reserve the final
+    #'   model call for an answer from existing evidence. Requires at least
+    #'   two turns and cannot be combined with `direct_tool`.
     #' @return A generation result with task state and usage.
     run_isolated = function(task, allowed_tools = character(), max_turns = 3L,
                             max_tool_calls = 2L, max_tokens = 1024L, timeout = 60,
-                            hooks = NULL, direct_tool = NULL) {
+                            hooks = NULL, direct_tool = NULL, reserve_final_turn = FALSE) {
       if (!is.character(task) || length(task) != 1L || is.na(task) || !nzchar(trimws(task))) {
         rlang::abort("Delegation requires a non-empty task.")
       }
@@ -199,6 +202,12 @@ Agent <- R6::R6Class(
       if (any(!vapply(selected, function(t) isTRUE(t$meta[["delegatable"]]), logical(1)))) {
         rlang::abort("Every allowed tool must explicitly opt in with meta$delegatable = TRUE.")
       }
+      if (!isTRUE(reserve_final_turn) && !isFALSE(reserve_final_turn)) {
+        rlang::abort("reserve_final_turn must be TRUE or FALSE.")
+      }
+      if (reserve_final_turn && (max_turns < 2L || !is.null(direct_tool))) {
+        rlang::abort("reserve_final_turn needs two or more turns without direct_tool.")
+      }
       if (!is.null(direct_tool)) {
         if (length(allowed_tools) != 1L || !identical(direct_tool, unname(allowed_tools))) {
           rlang::abort("direct_tool must be the sole allowed tool.")
@@ -208,6 +217,7 @@ Agent <- R6::R6Class(
       }
       limits <- list(max_turns = max_turns, max_model_calls = max_turns,
                      strict_tools = TRUE, direct_tool = direct_tool,
+                     reserve_final_turn = reserve_final_turn,
                      max_tool_calls = max_tool_calls, tool_starts = 0L,
                      deadline = proc.time()[["elapsed"]] + timeout)
       session <- BoundedChatSession$new(limits, model = self$model)

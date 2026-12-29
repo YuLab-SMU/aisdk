@@ -1,5 +1,14 @@
 # aisdk (development version)
 
+* HTTP retries, backoff and failover routes share the total timeout. API
+  replies are parsed as JSON text without interpreting paths or URLs.
+* Valid tool JSON now preserves quoted code, including R row subscripts.
+  Isolated agents can reserve their final turn for an answer and block
+  empty post-tool responses.
+* `assess_agent_run()` and `eval_task()` support named artifact checks and
+  required successful tools. Evaluation reports separate runtime status,
+  tool attempts and check failures. Incomplete or malformed model verdicts
+  fail assessment even at permissive thresholds.
 * `Agent$run_isolated()` runs a bounded task with fresh session state. It
   requires both a host allowlist and tool opt-in before any tools are usable.
 * Agent registry delegation rejects incomplete responses. Project model

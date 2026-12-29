@@ -69,33 +69,9 @@ Respond with ONLY a JSON object in this exact format:
     criteria
   )
 
-  # Get evaluation
-  eval_result <- tryCatch(
-    {
-      result <- generate_text(
-        model = judge_model,
-        prompt = eval_prompt,
-        system = "You are an objective evaluator. Respond only with the requested JSON format."
-      )
-
-      # Parse JSON response
-      json_match <- regmatches(
-        result$text,
-        regexpr("\\{[^}]+\\}", result$text)
-      )
-
-      if (length(json_match) > 0) {
-        jsonlite::fromJSON(json_match)
-      } else {
-        list(score = 0, reasoning = "Failed to parse evaluation response")
-      }
-    },
-    error = function(e) {
-      list(score = 0, reasoning = paste("Evaluation error:", conditionMessage(e)))
-    }
-  )
-
-  # Build expectation
+  judge_bound(threshold)
+  eval_result <- judge_verdict(judge_model, eval_prompt,
+    "You are an objective evaluator. Respond only with the requested JSON format.", "score")
   passed <- eval_result$score >= threshold
 
   # Use testthat if available
@@ -220,30 +196,9 @@ Where hallucination_score is:
     ground_truth
   )
 
-  result <- tryCatch(
-    {
-      eval_response <- generate_text(
-        model = judge_model,
-        prompt = check_prompt,
-        system = "You are a fact-checker. Be thorough but fair."
-      )
-
-      json_match <- regmatches(
-        eval_response$text,
-        regexpr("\\{[^}]*\\}", eval_response$text, perl = TRUE)
-      )
-
-      if (length(json_match) > 0) {
-        jsonlite::fromJSON(json_match)
-      } else {
-        list(hallucination_score = 1, hallucinations = list(), reasoning = "Parse error")
-      }
-    },
-    error = function(e) {
-      list(hallucination_score = 1, hallucinations = list(), reasoning = conditionMessage(e))
-    }
-  )
-
+  judge_bound(tolerance)
+  result <- judge_verdict(judge_model, check_prompt,
+    "You are a fact-checker. Be thorough but fair.", "hallucination_score")
   passed <- result$hallucination_score <= tolerance
 
   message <- sprintf(
@@ -304,13 +259,17 @@ eval_expect <- function(passed, message) {
 #' @param names Character vector of expected tool names.
 #' @param exact If TRUE, the called tool-name set must equal `names` exactly.
 #' @param ordered If TRUE, `names` must appear as an ordered subsequence of the
-#'   actual call order (checks the agent called tools in the right order).
+#'   actual call order. With both flags TRUE the entire sequence must match,
+#'   including duplicates. This checks requests. Use [assess_agent_run()] for
+#'   successful executions.
 #' @param info Optional context for the failure message.
 #' @return Invisibly, a list with `passed` and the `actual` call names.
 #' @export
 expect_tool_trajectory <- function(result, names, exact = FALSE, ordered = FALSE, info = NULL) {
   actual <- eval_result_tool_call_names(result)
-  passed <- if (isTRUE(ordered)) {
+  passed <- if (isTRUE(ordered) && isTRUE(exact)) {
+    identical(unname(actual), unname(names))
+  } else if (isTRUE(ordered)) {
     # `names` is an ordered subsequence of `actual`.
     i <- 1L
     for (nm in actual) {
@@ -345,6 +304,10 @@ expect_tool_trajectory <- function(result, names, exact = FALSE, ordered = FALSE
 #' @return Invisibly, a list with `passed` and the matched call (or NULL).
 #' @export
 expect_tool_args <- function(result, tool, args, info = NULL) {
+  if (!is.list(args) || !length(args) || is.null(names(args)) ||
+      anyNA(names(args)) || any(!nzchar(names(args))) || anyDuplicated(names(args))) {
+    rlang::abort("Expected a non-empty list of uniquely named arguments.")
+  }
   calls <- Filter(function(tc) identical(tc$name %||% "", tool), eval_result_tool_calls(result))
   matched <- NULL
   for (tc in calls) {
@@ -420,22 +383,24 @@ expect_run_within <- function(result, max_tokens = NULL, max_steps = NULL,
 #' @title Define an Evaluation Task
 #' @description
 #' A single eval task: an input prompt plus a `check` that grades the run. The
-#' check receives the `generate_text()` result and returns `TRUE`/`FALSE` (or
-#' uses the `expect_*` assertions, whose failure is caught as a fail).
+#' check receives the `generate_text()` result. Return TRUE after any
+#' assertions pass. Failed assertions and other errors fail the check.
 #' @param name A short task name.
 #' @param prompt The input prompt.
-#' @param check A function `function(result)` returning TRUE on success.
+#' @param check A function returning TRUE on success or a named list of such
+#'   functions. See [assess_agent_run()].
+#' @param required_tools Tools that must have executed successfully.
 #' @param system Optional per-task system prompt.
 #' @param ... Extra arguments passed to `generate_text()` for this task
 #'   (e.g. `tools`, `max_steps`).
 #' @return An `aisdk_eval_task` list.
 #' @export
-eval_task <- function(name, prompt, check, system = NULL, ...) {
-  if (!is.function(check)) {
-    rlang::abort("`check` must be a function(result) returning TRUE/FALSE.")
-  }
+eval_task <- function(name, prompt, check, system = NULL, ..., required_tools = character()) {
+  assessment_checks(check)
+  assessment_tools(required_tools)
   structure(
-    list(name = name, prompt = prompt, check = check, system = system, args = list(...)),
+    list(name = name, prompt = prompt, check = check, system = system,
+         required_tools = required_tools, args = list(...)),
     class = "aisdk_eval_task"
   )
 }
@@ -464,7 +429,7 @@ eval_model_id <- function(model) {
 #' @param registry Optional ProviderRegistry.
 #' @param ... Extra arguments passed to every `generate_text()` call.
 #' @return An `aisdk_eval_suite_result`: a list with `tasks` (per-task
-#'   name/passed/total_tokens/cost_usd/steps), `pass_rate`, `n`, `passed`,
+#'   name/passed/total_tokens/cost_usd/steps and assessment details), `pass_rate`, `n`, `passed`,
 #'   `total_tokens`, `total_cost` and `usage_coverage`. Totals include known
 #'   calls. Inspect `known_calls` and `priced_calls` against `model_calls`
 #'   to identify incomplete totals.
@@ -488,16 +453,18 @@ run_eval_suite <- function(tasks, model = NULL, registry = NULL, ...) {
     result <- tryCatch(do.call(generate_text, call_args), error = function(e) e)
     if (inherits(result, "error")) {
       partial <- attach_call_accounting(list(), attr(result, "usage_records") %||% list())
-      return(list(name = name, passed = FALSE, error = conditionMessage(result),
+      return(list(name = name, passed = FALSE, runtime_status = "error",
+                  error = conditionMessage(result),
                   usage_coverage = partial$usage_coverage, steps = NA_real_,
                   total_tokens = partial$usage$total_tokens %||% NA_real_, cost_usd = partial$cost_usd))
     }
-    completed <- identical(result$task_state$status %||% "completed", "completed")
-    passed <- completed && isTRUE(tryCatch(task$check(result), error = function(e) FALSE))
+    assessment <- assess_agent_run(result, task$check, task$required_tools %||% character())
     list(
       name = name,
-      passed = passed,
-      error = if (completed) NA_character_ else result$decision$reason %||% result$task_state$status,
+      passed = assessment$passed,
+      runtime_status = assessment$runtime_status,
+      assessment = assessment,
+      error = assessment$reason,
       total_tokens = result$usage$total_tokens %||% NA_real_,
       cost_usd = result$cost_usd %||% estimate_cost(result$usage, model_id),
       usage_coverage = result$usage_coverage,
@@ -537,6 +504,7 @@ print.aisdk_eval_suite_result <- function(x, ...) {
   for (r in x$tasks) {
     mark <- if (isTRUE(r$passed)) "PASS" else "FAIL"
     cat(sprintf("  [%s] %s", mark, r$name))
+    if (!r$passed && !is.null(r$assessment)) cat(sprintf(" (%s)", r$assessment$reason))
     if (!is.na(r$total_tokens)) cat(sprintf("  (%g tok)", r$total_tokens))
     if (!is.null(r$cost_usd) && !is.na(r$cost_usd)) cat(sprintf("  $%.4f", r$cost_usd))
     cat("\n")
@@ -548,4 +516,36 @@ print.aisdk_eval_suite_result <- function(x, ...) {
 # Null-coalescing operator
 if (!exists("%||%", mode = "function")) {
   `%||%` <- function(x, y) if (is.null(x)) y else x
+}
+
+# An unavailable judge is a failed assessment even at the most permissive
+# threshold. Never extract a passing substring from a longer response.
+judge_bound <- function(value) {
+  if (!is.numeric(value) || length(value) != 1L || !is.finite(value) || value < 0 || value > 1) {
+    rlang::abort("Expected a single number between zero and one.")
+  }
+}
+
+judge_verdict <- function(model, prompt, system, field) {
+  tryCatch({
+    result <- generate_text(model = model, prompt = prompt, system = system)
+    if (!identical(result$task_state$status, "completed")) stop("Incomplete judge response")
+    obj <- jsonlite::parse_json(strip_json_fences(result$text), simplifyVector = FALSE)
+    expected <- c(field, "reasoning")
+    if (field == "hallucination_score") {
+      expected <- c(expected, "hallucinations")
+      claims <- obj[["hallucinations"]]
+      if (!is.list(claims) || !is.null(names(claims)) ||
+          !all(vapply(claims, function(x) is.character(x) && length(x) == 1L, TRUE))) {
+        stop("Missing claims")
+      }
+      if (length(claims)) obj$hallucinations <- unlist(claims, use.names = FALSE)
+    }
+    if (anyDuplicated(names(obj)) || !setequal(names(obj), expected) ||
+        !is.character(obj[["reasoning"]]) || !nzchar(trimws(obj[["reasoning"]]))) {
+      stop("Invalid verdict")
+    }
+    judge_bound(obj[[field]])
+    obj
+  }, error = function(e) rlang::abort("The judge did not return a valid, complete verdict."))
 }

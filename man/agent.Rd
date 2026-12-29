@@ -142,7 +142,8 @@ OS sandbox. Check \code{result$task_state$status} before using the text.
   max_tokens = 1024L,
   timeout = 60,
   hooks = NULL,
-  direct_tool = NULL
+  direct_tool = NULL,
+  reserve_final_turn = FALSE
 )}\if{html}{\out{</div>}}
 }
 
@@ -169,6 +170,10 @@ passed to model transports. R tools must cooperate.}
 allowed tool. Its successful, non-empty string result becomes the
 answer without another model call. Use only for tools whose entire
 text output is safe to disclose. Other outcomes block the task.}
+
+\item{\code{reserve_final_turn}}{If TRUE, after using tools reserve the final
+model call for an answer from existing evidence. Requires at least
+two turns and cannot be combined with \code{direct_tool}.}
 }
 \if{html}{\out{</div>}}
 }

@@ -1,0 +1,95 @@
+# Field evaluation of agent runs
+
+These are opt-in model trials. Unit tests and the HTTP control are separate.
+Use a fresh output directory for each experiment. Keep failed runs. The
+questions, common instructions and model names are in `paired.py`.
+
+## What is being compared
+
+The CLI arm is a small native tool loop over the same provider as the isolated
+agent. It decodes the raw tool arguments directly and returns the original
+assistant and tool messages. Both arms can use Bash, Git, R, Python and a
+plot viewer. Actual image interpretation depends on the backend. The default
+limits are 18 model calls, 28 terminal invocations, 4096 output tokens per
+call and a 300 second cooperative deadline per phase. The outer process
+has a separate 360 second limit. Count a runner failure even if it left files.
+
+| Workload | Evidence |
+| --- | --- |
+| Flight delays | Full RDS, a second request changing the denominator, then an unseen quarter |
+| Batting records | All seasons, players split across teams, then a changed set of eligible players |
+| Pricing | Real diamonds with randomized channels within cut, color and clarity, three seeds |
+| Cold code audit | An unannotated archive of a historical orchestration commit with its original defects |
+
+Only the second flight request reuses a workspace. It has a new conversation.
+The price questions share the same real observations. The random assignments
+are negative controls. The cases and repetitions are correlated.
+
+## Running locally
+
+Use development builds of the three aisdk packages. Install R packages
+`nycflights13`, `Lahman`, `ggplot2`, `stringi`, `jsonlite`, `processx` and
+`R6`. The host needs Python 3 with NumPy, pandas, Pillow and SciPy, plus
+Git and Docker. Keep a sibling checkout of `aisdk.orchestration` with
+commit `a9228a75462a0c3321f413d5833372d35d9f3df6`.
+
+Use a trusted local Linux image with Bash, Git, GNU coreutils, tar, R with
+PNG support, ggplot2, data.table, dplyr, readr, tidyr, R6, jsonlite and
+Python with pandas, SciPy, matplotlib and Pillow. Set `IMAGE` to its tag.
+The runner resolves the local image ID and disables pulling. The containers
+use a read-only root, two temporary filesystems, no host mounts, no network
+and an unprivileged UID. Run on a disposable host suitable for generated
+code. Treat every returned file, including CSV and console output, as
+untrusted. Never source the generated scripts on the host.
+
+The host submits prompts, bounded terminal output and requested plots to
+WestlakeHPC through Magpie on loopback port 3425. Use only public data and
+the specified public source tree. Keep the generated logs local. Run from
+this directory with `R_LIBS` set to the installed builds.
+
+```sh
+work=$(mktemp -d)
+Rscript --vanilla data.R "$work/inputs"
+python3 -B verify_grader.py "$work/inputs"
+python3 -B paired.py "$work/inputs" "$work/runs" --image "$IMAGE" --workers 2
+python3 -B score.py "$work/inputs" "$work/runs" "$work/scores.csv"
+Rscript --vanilla transport.R "$work/runs" "$work/wire.csv"
+Rscript --vanilla handoff.R "$work/runs" "$work/scores.csv" "$work/review"
+Rscript --vanilla team.R --run
+```
+
+The full grid has 42 phase results. For a focused experiment use, for
+example, `--cases batting null3 --models qwen --arms isolated reserved`.
+The reserved arm withholds tools on the last turn after tool use. Record
+changes in `--turns` or `--max-tokens` separately. Run `transport.R` in
+fresh R sessions against both installed versions to check the same original
+JSON payloads without running any commands.
+
+## Interpreting the evidence
+
+- `status` describes how the interaction ended. Review status, latency,
+  known token usage, unavailable usage records and failed commands together.
+- `original_ok` checks required numeric vectors, keys and a readable,
+  nontrivial PNG. `clean_ok` additionally requires a successful script
+  replay from only the raw input and the generated script. `reproducible`
+  requires both. An extra marked pooled row must also be correct.
+- `hold_ok` measures transfer to another snapshot. A hard-coded input size
+  guard can fail this without invalidating the original calculation.
+- For prices, review the full family of Welch tests and the scope of any
+  adjusted values. `bh_scope` audits recognizable BH columns. An unlabeled
+  column requires review. Examine the conclusion separately.
+- Inspect rendered plots, rankings, units, statements of uncertainty and
+  any unsupported claims. A table match does not establish those facts.
+  `handoff.R` checks a narrow set of names and team sequences against
+  independent records. It also changes a completed mission's denominator
+  and verifies that a stale handoff is blocked without replay.
+- For the cold audit, inspect the actual program, trace and explanation.
+  A zero exit code alone cannot establish that a defect was reproduced.
+  Independently install the historical and current orchestration builds
+  in separate libraries and run `Rscript --vanilla legacy.R result.csv`
+  against each. This probe uses no model calls.
+- `python3 -B deadline.py` runs a local slow HTTP endpoint to check that
+  retry attempts share a single time allowance.
+
+These runs do not measure human trust, long-term use or general superiority
+over another agent product. Report exploratory follow-ups separately.
