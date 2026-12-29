@@ -101,16 +101,29 @@ sub_session_query <- function(session,
   session$sub_session_query(task, context_handles, max_turns, budget, timeout)
 }
 
+# Shared execution limits for child sessions and standalone delegated agents.
+# Neither inherits project memory, R bindings or history implicitly.
+BoundedChatSession <- R6::R6Class(
+  "BoundedChatSession",
+  inherit = ChatSession,
+  public = list(
+    limits = NULL,
+    initialize = function(limits, ...) {
+      super$initialize(..., envir = new.env(parent = baseenv()))
+      self$limits <- list2env(limits, parent = emptyenv())
+      self$set_context_management_mode("off")
+    }
+  )
+)
+
 # Build session-bound tools only after constructing the child. Passing the
 # parent's closures unchanged would retain their original memory and tools.
 ChildChatSession <- R6::R6Class(
   "ChildChatSession",
-  inherit = ChatSession,
+  inherit = BoundedChatSession,
   public = list(
-    limits = NULL,
     initialize = function(parent, shared, limits, ...) {
-      super$initialize(..., envir = new.env(parent = baseenv()))
-      self$limits <- list2env(limits, parent = emptyenv())
+      super$initialize(limits, ...)
       configured <- parent$get_model_options()
       self$set_model_options(context_window = configured$context_window,
                              max_output_tokens = configured$max_output_tokens)
@@ -124,13 +137,11 @@ ChildChatSession <- R6::R6Class(
           !t$name %in% c("r_eval", "r_session_state", "execute_r_code",
                          "execute_r_code_local", "execute_skill_script",
                          "write_file", "edit_file", "bash", "bash_execute") &&
-          !startsWith(t$name, "delegate_to_")
+          t$name != "delegate_task" && !startsWith(t$name, "delegate_to_")
         isTRUE(t$meta$delegatable %||% safe_default)
       }, tools)
       available <- c(delegated, context_tools_for(self, parent, shared))
       private$.tools <- Filter(function(t) !t$name %in% excluded, available)
-      # Only selected handles enter the prompt, never automatic project retrieval.
-      self$set_context_management_mode("off")
     }
   )
 )

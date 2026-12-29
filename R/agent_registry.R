@@ -172,8 +172,10 @@ create_delegate_tool <- function(agent, flow = NULL, session = NULL, model = NUL
     ),
     parameters = z_object(
       task = z_string("The specific task to delegate to this agent."),
-      context = z_string("Optional additional context for the agent.")
+      context = z_string("Optional additional context for the agent."),
+      .required = "task"
     ),
+    meta = list(delegatable = FALSE),
     execute = function(args) {
       task <- args$task
       context <- args$context
@@ -186,6 +188,7 @@ create_delegate_tool <- function(agent, flow = NULL, session = NULL, model = NUL
           task = task,
           context = context
         )
+        if (inherits(result, "aisdk_delegation_refusal")) rlang::abort(as.character(result))
         return(result)
       }
 
@@ -194,11 +197,12 @@ create_delegate_tool <- function(agent, flow = NULL, session = NULL, model = NUL
         task = task,
         session = session_ref,
         context = context,
-        model = model_ref
+        model = isolate_response_model(model_ref %||% agent_ref$model)
       )
-
-      # Return the text result for the Manager to process
-      result$text %||% "Agent completed task but returned no text."
+      if (!identical(result$task_state$status, "completed")) {
+        rlang::abort(paste("Delegated task stopped:", result$decision$reason %||% result$task_state$status))
+      }
+      result$text
     }
   )
 }

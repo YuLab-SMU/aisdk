@@ -91,6 +91,8 @@ catalog_search_tool <- function(state, registry, limit) {
 prepare_tool_catalog <- function(tools, registry, model, session, prompt, params,
                                  sandbox, text_fallback) {
   full <- list(tools = tools, prompt = if (is.null(registry)) "" else registry$generate_prompt_section())
+  # A standalone worker may use only its host-approved tools.
+  if (inherits(session, "BoundedChatSession") && isTRUE(session$limits$strict_tools)) return(full)
   config <- getOption("aisdk.tool_discovery", FALSE)
   if (isTRUE(config)) config <- list()
   if (!is.list(config) || isTRUE(sandbox) || !length(tools)) return(full)

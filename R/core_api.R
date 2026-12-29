@@ -12,11 +12,11 @@ parse_tool_call_json_payload <- function(payload, fallback_index = 1L) {
   }
 
   parsed <- tryCatch(
-    jsonlite::fromJSON(payload, simplifyVector = FALSE),
+    jsonlite::parse_json(payload, simplifyVector = FALSE),
     error = function(e) {
       repaired <- repair_json_string(payload)
       tryCatch(
-        jsonlite::fromJSON(repaired, simplifyVector = FALSE),
+        jsonlite::parse_json(repaired, simplifyVector = FALSE),
         error = function(e2) NULL
       )
     }

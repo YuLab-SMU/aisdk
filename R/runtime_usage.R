@@ -18,7 +18,7 @@ new_request_scope <- function(run_id, model, session, params, default_output = N
   scope$requests <- list()
   scope$saved_tokens <- 0
   scope$parent <- .tool_scope$current
-  if (inherits(session, "ChildChatSession")) scope$limits <- session$limits
+  if (inherits(session, "BoundedChatSession")) scope$limits <- session$limits
   scope
 }
 

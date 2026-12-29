@@ -405,3 +405,150 @@ test_that("package load initializes fork owner PID and direct mclapply workers i
     x$pid != Sys.getpid() && isTRUE(x$fresh) && isTRUE(x$no_reuse)
   }, logical(1))))
 })
+
+test_that("isolated agents get only the requested task and a fresh response cursor", {
+  log <- capture_responses()
+  generate_text(log$model, "direct")
+  worker <- create_agent("review", "Review", model = log$model)
+  worker$run_isolated("first")
+  worker$run_isolated("second")
+  generate_text(log$model, "continue")
+  expect_identical(log$ids, c("-", "-", "-", "r1"))
+})
+
+test_that("standalone tasks require both host permission and a tool opt-in", {
+  state <- new.env(parent = emptyenv())
+  state$n <- 0L
+  count <- tool("count", "Count", z_empty_object(), function(args) {
+    expect_identical(parent.env(args$.envir), baseenv())
+    expect_false(exists("local_note", args$.envir, inherits = FALSE))
+    args$.envir$local_note <- "private"
+    state$n <- state$n + 1L
+    "ok"
+  }, meta = list(delegatable = TRUE, defer = TRUE))
+  other <- tool("other", "internal", z_empty_object(), function() stop("unreachable"))
+  request <- list(text = "", finish_reason = "tool_calls", tool_calls = list(
+    list(id = "c1", name = "count", arguments = list()),
+    list(id = "c2", name = "count", arguments = list())))
+  m <- MockModel$new()
+  worker <- create_agent("review", "Review", model = m, tools = list(count, other))
+  expect_error(worker$run_isolated("x", "other"), "opt in")
+  expect_error(worker$run_isolated("x", "missing"), "known tool")
+  expect_error(worker$run_isolated("x", max_turns = Inf), "limits")
+  expect_error(worker$run_isolated("x", timeout = NA_real_), "timeout")
+  expect_error(worker$run_isolated(" "), "non-empty")
+  expect_null(m$last_params)
+  expect_identical(worker$run_isolated("x", max_turns = 0)$task_state$status, "blocked")
+  expect_null(m$last_params)
+  worker$run_isolated("x")
+  expect_length(m$last_params$tools, 0)
+  withr::local_options(list(aisdk.tool_discovery = list(max_tokens = 0)))
+  for (i in 1:2) {
+    m$responses <- list(request)
+    res <- worker$run_isolated("x", "count", max_tool_calls = 1L)
+    expect_equal(state$n, i)
+    expect_equal(res$task_state$budget$tool_calls_started, 1L)
+    expect_identical(res$task_state$status, "blocked")
+    expect_identical(res$decision$reason, "max_tool_calls")
+  }
+  m$responses <- list(request)
+  res <- worker$run_isolated("x", "count", max_turns = 1L)
+  expect_equal(res$usage_coverage$model_calls, 1)
+  expect_identical(res$task_state$status, "blocked")
+})
+
+test_that("registry tools do not present incomplete output as a successful delegation", {
+  m <- MockModel$new(list(list(text = "partial", finish_reason = "length")))
+  a <- create_agent("review", "Review", model = m)
+  t <- create_agent_registry(list(a))$generate_delegate_tools()[[1L]]
+  expect_error(t$run(list(task = "x")), "Delegated task stopped")
+  expect_false(t$meta$delegatable)
+})
+
+test_that("direct answers need one exact, successful, validated execution", {
+  state <- new.env()
+  state$n <- 0L
+  fetch <- tool("lookup", "lookup", z_object(key = z_string()), function(key) {
+    state$n <- state$n + 1L
+    if (key == "fail") stop("private")
+    if (key == "list") return(list(answer = 5))
+    "005"
+  }, meta = list(delegatable = TRUE))
+  call <- function(key = "ok", name = "lookup") {
+    list(name = name, id = "one", arguments = list(key = key))
+  }
+  run <- function(calls) {
+    m <- MockModel$new(list(list(text = "wrong guess", tool_calls = calls, finish_reason = "stop")))
+    worker <- create_agent("fetcher", "fetch", model = m, tools = list(fetch))
+    worker$run_isolated("look up", "lookup", direct_tool = "lookup")
+  }
+  res <- run(list(call()))
+  expect_identical(res$text, "005")
+  expect_identical(res$task_state$status, "completed")
+  expect_equal(res$usage_coverage$model_calls, 1L)
+  expect_equal(res$task_state$budget$tool_calls_started, 1L)
+  extra <- call()
+  extra$arguments$undeclared <- "bad"
+  for (bad in list(NULL, list(call(5)), list(extra), list(call(name = "look_up")), list(call(), call()))) {
+    res <- run(bad)
+    expect_identical(res$task_state$status, "blocked")
+    expect_equal(res$task_state$budget$tool_calls_started, 0L)
+  }
+  expect_identical(state$n, 1L)
+  expect_identical(run(list(call("fail")))$task_state$status, "blocked")
+  expect_identical(run(list(call("list")))$task_state$status, "blocked")
+  expect_identical(state$n, 3L)
+})
+
+test_that("isolated tools validate nested inputs and ignore tool examples in prose", {
+  state <- new.env()
+  state$n <- 0L
+  schema <- z_object(rows = z_array(z_object(x = z_number())))
+  read <- tool("read_rows", "Read rows", schema, function(rows) {
+    state$n <- state$n + 1L
+    "ok"
+  }, meta = list(delegatable = TRUE))
+  run <- function(args = NULL, text = "") {
+    calls <- if (!is.null(args)) list(list(id = "t", name = "read_rows", arguments = args))
+    m <- MockModel$new(list(list(text = text, tool_calls = calls, finish_reason = "stop")))
+    worker <- create_agent("reader", "read", model = m, tools = list(read))
+    worker$run_isolated("Read rows", "read_rows", direct_tool = "read_rows")
+  }
+  for (bad in list(list(rows = list(list(x = 1, extra = 2))),
+                   list(rows = list(list(x = 1, x = 2))),
+                   list(rows = list(named = list(x = 1))),
+                   list(rows = list(list(x = Inf))),
+                   '{"rows":[{"x":1}]')) {
+    result <- run(bad)
+    expect_identical(result$task_state$status, "blocked")
+    expect_equal(result$task_state$budget$tool_calls_started, 0)
+  }
+  quoted <- '<tool_call>{"name":"read_rows","arguments":{"rows":[{"x":1}]}}</tool_call>'
+  expect_identical(run(text = quoted)$task_state$status, "blocked")
+  expect_identical(state$n, 0L)
+  expect_identical(run('{"rows":[{"x":1}]}')$text, "ok")
+  expect_identical(state$n, 1L)
+})
+
+test_that("tool payloads are parsed as text even when they name a JSON file", {
+  file <- withr::local_tempfile()
+  writeLines('{"name":"read_rows","arguments":{"rows":[{"x":1}]}}', file)
+  expect_length(parse_tool_call_json_payload(file), 0L)
+  expect_length(parse_tool_arguments(file), 0L)
+})
+
+test_that("failed agent turns do not publish partial or stale results to shared memory", {
+  for (stream in c(TRUE, FALSE)) {
+    m <- MockModel$new(list(list(text = "partial", finish_reason = "length")))
+    s <- create_shared_session(model = m)
+    s$set_memory("agent_reader_last_result", "old")
+    a <- create_agent("reader", "Read", model = m)
+    if (stream) {
+      a$stream("read", callback = function(...) NULL, session = s, model = m)
+    } else {
+      a$run("read", session = s, model = m)
+    }
+    expect_identical(s$get_memory("agent_reader_last_status"), "blocked")
+    expect_null(s$get_memory("agent_reader_last_result"))
+  }
+})

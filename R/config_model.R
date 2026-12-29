@@ -59,6 +59,12 @@ read_model_config_file <- function(path) {
 merge_model_config <- function(base, override) {
   base <- base %||% list()
   override <- override %||% list()
+  # A project can use either spelling even when the global config uses
+  # the other. Never qualify a project model with an unrelated provider.
+  if ("model" %in% names(override)) {
+    base[["default_model"]] <- NULL
+    base[["model_provider"]] <- NULL
+  }
   utils::modifyList(base, override, keep.null = TRUE)
 }
 

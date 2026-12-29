@@ -81,12 +81,13 @@ parse_tool_arguments <- function(args, tool_name = "unknown") {
 
   # Case 4c: Try to parse as JSON with multi-layer fallback
   result <- tryCatch(
-    jsonlite::fromJSON(repaired_args, simplifyVector = FALSE),
+    # Model-generated arguments are JSON text, never a path or URL to read.
+    jsonlite::parse_json(repaired_args, simplifyVector = FALSE),
     error = function(e) {
       # Fallback 1: Try advanced JSON repair
       fixed_args <- fix_json(args_str)
       tryCatch(
-        jsonlite::fromJSON(fixed_args, simplifyVector = FALSE),
+        jsonlite::parse_json(fixed_args, simplifyVector = FALSE),
         error = function(e2) {
           # Fallback 2: Try JavaScript object literal evaluation (like Opencode)
           tryCatch(
@@ -95,7 +96,7 @@ parse_tool_arguments <- function(args, tool_name = "unknown") {
               # Convert to valid JSON first
               js_to_json <- gsub("([{,])\\s*([a-zA-Z_][a-zA-Z0-9_]*)\\s*:", '\\1"\\2":', args_str)
               js_to_json <- fix_json(js_to_json)
-              jsonlite::fromJSON(js_to_json, simplifyVector = FALSE)
+              jsonlite::parse_json(js_to_json, simplifyVector = FALSE)
             },
             error = function(e3) {
               # Log warning but don't fail
@@ -828,7 +829,7 @@ schema_type_label <- function(schema) {
 }
 
 #' @keywords internal
-validate_schema_value <- function(value, schema, path) {
+validate_schema_value <- function(value, schema, path, strict = FALSE) {
   errors <- character(0)
   label <- if (nzchar(path)) paste0("`", path, "`") else "value"
 
@@ -883,6 +884,10 @@ validate_schema_value <- function(value, schema, path) {
     return(errors)
   }
 
+  if (strict && (inherits(schema, "z_integer") || inherits(schema, "z_number")) &&
+      is.numeric(value) && any(!is.finite(value))) {
+    return(sprintf("Argument %s must be finite.", label))
+  }
   if (inherits(schema, "z_integer")) {
     if (!is.numeric(value) || length(value) != 1 || is.na(value) || value != as.integer(value)) {
       return(sprintf("Argument %s must be a single integer.", label))
@@ -904,7 +909,7 @@ validate_schema_value <- function(value, schema, path) {
   }
 
   if (inherits(schema, "z_array")) {
-    if (!is.list(value) && !is.atomic(value)) {
+    if ((!is.list(value) && !is.atomic(value)) || (strict && !is.null(names(value)))) {
       return(sprintf("Argument %s must be an array.", label))
     }
     n_items <- length(value)
@@ -916,7 +921,8 @@ validate_schema_value <- function(value, schema, path) {
     }
     if (!is.null(schema$items) && inherits(schema$items, "z_schema")) {
       for (i in seq_along(value)) {
-        errors <- c(errors, validate_schema_value(value[[i]], schema$items, paste0(path, "[", i, "]")))
+        errors <- c(errors, validate_schema_value(value[[i]], schema$items,
+                                                  paste0(path, "[", i, "]"), strict))
       }
     }
     return(errors)
@@ -926,18 +932,27 @@ validate_schema_value <- function(value, schema, path) {
     if (!is.list(value)) {
       return(sprintf("Argument %s must be an object.", label))
     }
-    return(validate_object_arguments(value, schema, path = path))
+    return(validate_object_arguments(value, schema, path = path, strict = strict))
   }
 
   errors
 }
 
 #' @keywords internal
-validate_object_arguments <- function(args, schema, path = "") {
+validate_object_arguments <- function(args, schema, path = "", strict = FALSE) {
   errors <- character(0)
   props <- schema$properties %||% list()
   required <- unlist(schema$required %||% character(0), use.names = FALSE)
   arg_names <- names(args) %||% character(0)
+  if (strict && length(args)) {
+    # Outer arguments must always be declared. A nested map may explicitly
+    # allow arbitrary keys, but never duplicate or unnamed entries.
+    closed <- !nzchar(path) || !isTRUE(schema$additionalProperties)
+    if (length(arg_names) != length(args) || anyNA(arg_names) || any(!nzchar(arg_names)) ||
+        anyDuplicated(arg_names) || (closed && !all(arg_names %in% names(props)))) {
+      return("Isolated tools require unique, declared argument names.")
+    }
+  }
 
   for (name in required) {
     if (!name %in% arg_names) {
@@ -949,7 +964,7 @@ validate_object_arguments <- function(args, schema, path = "") {
   for (name in intersect(names(props), arg_names)) {
     field_path <- if (nzchar(path)) paste0(path, ".", name) else name
     value <- args[[which(arg_names == name)[[1]]]]
-    errors <- c(errors, validate_schema_value(value, props[[name]], field_path))
+    errors <- c(errors, validate_schema_value(value, props[[name]], field_path, strict))
   }
 
   errors
@@ -1040,8 +1055,18 @@ coerce_object_arguments <- function(args, schema) {
 }
 
 #' @keywords internal
-validate_tool_arguments <- function(tool_obj, args) {
-  parsed <- parse_tool_arguments(args, tool_name = tool_obj$name)
+validate_tool_arguments <- function(tool_obj, args, strict = FALSE) {
+  if (strict) {
+    parsed <- if (is.character(args) && length(args) == 1L && !is.na(args) &&
+                  startsWith(trimws(args), "{")) {
+      tryCatch(jsonlite::parse_json(args, simplifyVector = FALSE), error = function(e) NULL)
+    } else args
+    if (!is.list(parsed)) {
+      return(list(valid = FALSE, arguments = list(), errors = "Expected an argument object."))
+    }
+  } else {
+    parsed <- parse_tool_arguments(args, tool_name = tool_obj$name)
+  }
 
   if (!inherits(tool_obj$parameters, "z_schema")) {
     return(list(valid = TRUE, arguments = parsed, errors = character(0)))
@@ -1049,8 +1074,8 @@ validate_tool_arguments <- function(tool_obj, args) {
 
   # Coerce first, then validate: a stringified number/boolean becomes the right
   # type and passes; a genuinely wrong value stays as-is and still errors.
-  coerced <- coerce_schema_value(parsed, tool_obj$parameters)
-  errors <- validate_schema_value(coerced, tool_obj$parameters, "")
+  coerced <- if (strict) parsed else coerce_schema_value(parsed, tool_obj$parameters)
+  errors <- validate_schema_value(coerced, tool_obj$parameters, "", strict)
   list(
     valid = length(errors) == 0,
     arguments = coerced,
@@ -1299,8 +1324,8 @@ execute_tool_attempt <- function(tc, obj, hooks, envir, state, number, pool = NU
                                  serialize = TRUE) {
   if (is.null(obj)) return(tool_not_started(tc, paste0("Tool '", tc$name, "' not found")))
   build <- attr(obj, "aisdk_get", exact = TRUE)
-  if (!is.null(build) || tool_argument_validation_enabled(obj)) {
-    validation <- validate_tool_arguments(obj, tc$arguments)
+  if (!is.null(build) || isTRUE(state$limits$strict_tools) || tool_argument_validation_enabled(obj)) {
+    validation <- validate_tool_arguments(obj, tc$arguments, strict = isTRUE(state$limits$strict_tools))
     if (!isTRUE(validation$valid)) {
       invalid <- tool_argument_validation_result(tc, obj, validation)
       return(c(invalid, list(started = FALSE, status = "invalid_arguments")))

@@ -133,6 +133,7 @@ test_that("aisdk.yaml can define default model and runtime options", {
 })
 
 test_that("aisdk.yaml supports top-level model_provider and model", {
+  withr::local_envvar(c(XDG_CONFIG_HOME = tempfile(), AISDK_CONFIG_FILE = NA))
   local_restore_model_defaults()
   old_wd <- getwd()
   tmp <- tempfile("aisdk-config-")
@@ -329,4 +330,14 @@ test_that("ChatSession model options are applied to send calls", {
   expect_true(captured$thinking)
   expect_equal(captured$thinking_budget, 2000)
   expect_equal(captured$reasoning_effort, "medium")
+})
+
+test_that("project model syntax takes precedence across configuration spellings", {
+  base <- list(default_model = "global:a", model_provider = "global")
+  for (project in list(list(model_provider = "local", model = "b"), list(model = "local:b"))) {
+    merged <- aisdk:::merge_model_config(base, project)
+    expect_identical(aisdk:::model_config_default_model(merged), "local:b")
+  }
+  expect_identical(aisdk:::model_config_default_model(
+    aisdk:::merge_model_config(base, list(models = list()))), "global:a")
 })

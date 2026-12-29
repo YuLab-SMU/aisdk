@@ -872,7 +872,7 @@ run_agent_runtime <- function(model,
     }, add = TRUE)
   }
   all_tool_results <- list()
-  limits <- if (inherits(session, "ChildChatSession")) session$limits else NULL
+  limits <- if (inherits(session, "BoundedChatSession")) session$limits else NULL
   # In a bounded child every model call is a counted main turn. Policy
   # decisions and summaries use the deterministic local implementations.
   policy_config$bounded <- !is.null(limits)
@@ -1089,7 +1089,10 @@ run_agent_runtime <- function(model,
           difftime(Sys.time(), model_call_started_at, units = "secs")
         ) * 1000
 
-        result <- recover_text_tool_calls(result)
+        # A quoted tool example in prose is not a native tool request.
+        if (!isTRUE(limits$strict_tools) || isTRUE(use_text_tool_fallback)) {
+          result <- recover_text_tool_calls(result)
+        }
         result <- recover_text_final_answer(result)
         # Enrich the per-call trace event with the fields an OpenTelemetry
         # GenAI exporter needs (model, provider, usage, response_id, latency) —
@@ -1140,6 +1143,18 @@ run_agent_runtime <- function(model,
 
         awaiting_post_tool_protocol <- FALSE
 
+        direct <- limits$direct_tool
+        if (!is.null(direct)) {
+          if (!agent_runtime_has_tool_calls(result) || !length(tools)) {
+            decision <- new_agent_decision("blocked", reason = "direct_tool_required")
+            break
+          }
+          if (length(result$tool_calls) != 1L || !identical(result$tool_calls[[1L]]$name, direct)) {
+            # Keep the attempt ledger, but start none of an ambiguous batch.
+            dispatch$stop_reason <- "direct_tool_mismatch"
+          }
+        }
+
         if (agent_runtime_has_tool_calls(result) && length(tools %||% list()) > 0) {
           if (isTRUE(stream) &&
               typed &&
@@ -1171,7 +1186,8 @@ run_agent_runtime <- function(model,
             dispatch$deferred <- vapply(discovery$deferred, function(t) t$name, "")
           }
           tool_results <- with_parent_run(scope, dispatch_tool_calls(
-            result$tool_calls, tools, hooks, envir = tool_envir, state = dispatch
+            result$tool_calls, tools, hooks, envir = tool_envir, state = dispatch,
+            repair_enabled = !isTRUE(limits$strict_tools)
           ))
           if (length(discovery$pending)) {
             added <- activate_catalog_tools(discovery)
@@ -1186,7 +1202,7 @@ run_agent_runtime <- function(model,
           }
           tool_results <- budget_tool_results(scope, tool_results, tools)
           if (!is.null(scope$store) && is.null(find_tool(tools, "context_get")) &&
-              !inherits(session, "ChildChatSession")) {
+              !inherits(session, "BoundedChatSession")) {
             reader <- result_reader(store = scope$store, branch = scope$branch)
             tools <- c(tools, list(reader))
             if (isTRUE(use_text_tool_fallback)) {
@@ -1264,6 +1280,24 @@ run_agent_runtime <- function(model,
           )
           messages <- appended$messages
           awaiting_post_tool_protocol <- appended$awaiting_post_tool_protocol
+          if (!is.null(direct)) {
+            tr <- tool_results[[1L]]
+            answer <- tr$raw_result
+            reason <- dispatch$stop_reason
+            if (is.null(reason) && proc.time()[["elapsed"]] >= limits$deadline) reason <- "timeout"
+            if (is.null(reason) && identical(tr$status, "succeeded") &&
+                identical(tr$name, direct) && is.character(answer) &&
+                length(answer) == 1L && !is.na(answer) && nzchar(trimws(answer))) {
+              result$text <- as.character(answer)
+              result$tool_calls <- NULL
+              result$finish_reason <- "stop"
+              decision <- new_agent_decision("finalize", reason = "direct_tool_result")
+              summarize <- FALSE
+            } else {
+              decision <- new_agent_decision("blocked", reason = reason %||% "direct_tool_failed")
+            }
+            break
+          }
           if (!identical(decision$decision, "continue")) break
 
           if (interactive() && isTRUE(stream) && !is.null(renderer)) {

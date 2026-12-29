@@ -148,20 +148,74 @@ Agent <- R6::R6Class(
         ...
       )
 
-      # If we have a session, record this interaction
-      if (!is.null(session)) {
-        # Store the task and result in session memory
-        session$set_memory(
-          paste0("agent_", self$name, "_last_task"),
-          task
-        )
-        session$set_memory(
-          paste0("agent_", self$name, "_last_result"),
-          result$text
-        )
-      }
+      if (!is.null(session)) private$record_outcome(session, task, result)
 
       result
+    },
+
+    #' @description Execute a standalone task with fresh history, model cursor,
+    #'   memory and R bindings. Only the agent's system prompt and the supplied
+    #'   task are sent initially. No parent tools or session are inherited.
+    #'   Trusted tool closures can still access external state. This is not an
+    #'   OS sandbox. Check `result$task_state$status` before using the text.
+    #' @param task A single non-empty instruction.
+    #' @param allowed_tools Names of explicitly permitted tools. Every selected
+    #'   tool must also have `meta$delegatable = TRUE`. Defaults to none.
+    #' @param max_turns Upper bound on model calls including nested calls.
+    #' @param max_tool_calls Upper bound on tool starts, including nested calls.
+    #' @param max_tokens Output token limit requested per model call.
+    #' @param timeout Time budget in seconds. Checked between operations and
+    #'   passed to model transports. R tools must cooperate.
+    #' @param hooks Optional host-supplied hooks for this task.
+    #' @param direct_tool Optionally require one exact invocation of the sole
+    #'   allowed tool. Its successful, non-empty string result becomes the
+    #'   answer without another model call. Use only for tools whose entire
+    #'   text output is safe to disclose. Other outcomes block the task.
+    #' @return A generation result with task state and usage.
+    run_isolated = function(task, allowed_tools = character(), max_turns = 3L,
+                            max_tool_calls = 2L, max_tokens = 1024L, timeout = 60,
+                            hooks = NULL, direct_tool = NULL) {
+      if (!is.character(task) || length(task) != 1L || is.na(task) || !nzchar(trimws(task))) {
+        rlang::abort("Delegation requires a non-empty task.")
+      }
+      if (is.null(self$model)) rlang::abort("Set the worker model before delegation.")
+      for (n in list(max_turns, max_tool_calls, max_tokens)) {
+        if (!is.numeric(n) || length(n) != 1L || !is.finite(n) ||
+            n < 0 || n > .Machine$integer.max || n != floor(n)) {
+          rlang::abort("Worker limits must be finite non-negative integers.")
+        }
+      }
+      if (max_tokens == 0 || !is.numeric(timeout) || length(timeout) != 1L ||
+          !is.finite(timeout) || timeout <= 0) {
+        rlang::abort("Worker max_tokens and timeout must be positive and finite.")
+      }
+      available <- vapply(self$tools, function(t) t$name, character(1))
+      if (!is.character(allowed_tools) || anyNA(allowed_tools) || any(!nzchar(allowed_tools)) ||
+          anyDuplicated(allowed_tools) || anyDuplicated(available) ||
+          !all(allowed_tools %in% available)) {
+        rlang::abort("Expected unique, known tool names in allowed_tools.")
+      }
+      selected <- self$tools[match(allowed_tools, available)]
+      if (any(!vapply(selected, function(t) isTRUE(t$meta[["delegatable"]]), logical(1)))) {
+        rlang::abort("Every allowed tool must explicitly opt in with meta$delegatable = TRUE.")
+      }
+      if (!is.null(direct_tool)) {
+        if (length(allowed_tools) != 1L || !identical(direct_tool, unname(allowed_tools))) {
+          rlang::abort("direct_tool must be the sole allowed tool.")
+        }
+        max_turns <- min(max_turns, 1L)
+        max_tool_calls <- min(max_tool_calls, 1L)
+      }
+      limits <- list(max_turns = max_turns, max_model_calls = max_turns,
+                     strict_tools = TRUE, direct_tool = direct_tool,
+                     max_tool_calls = max_tool_calls, tool_starts = 0L,
+                     deadline = proc.time()[["elapsed"]] + timeout)
+      session <- BoundedChatSession$new(limits, model = self$model)
+      generate_text(
+        model = session$get_model(), prompt = task, system = self$system_prompt,
+        tools = selected, session = session, hooks = hooks,
+        max_steps = max(1L, max_turns), max_tokens = max_tokens
+      )
     },
 
     #' @description Run the agent with streaming output.
@@ -209,18 +263,7 @@ Agent <- R6::R6Class(
         ...
       )
 
-      # If we have a session, record this interaction
-      if (!is.null(session)) {
-        # Store the task and result in session memory
-        session$set_memory(
-          paste0("agent_", self$name, "_last_task"),
-          task
-        )
-        session$set_memory(
-          paste0("agent_", self$name, "_last_result"),
-          result$text
-        )
-      }
+      if (!is.null(session)) private$record_outcome(session, task, result)
 
       invisible(result)
     },
@@ -244,6 +287,7 @@ Agent <- R6::R6Class(
           context = z_string("Optional additional context for the agent."),
           .required = "task"
         ),
+        meta = list(delegatable = FALSE),
         execute = function(task, context = NULL) {
           if (missing(task) || !is.character(task) || length(task) != 1L ||
               is.na(task) || !nzchar(trimws(task))) {
@@ -283,6 +327,14 @@ Agent <- R6::R6Class(
     }
   ),
   private = list(
+    record_outcome = function(session, task, result) {
+      prefix <- paste0("agent_", self$name, "_last_")
+      status <- result$task_state$status %||% "error"
+      session$set_memory(paste0(prefix, "task"), task)
+      session$set_memory(paste0(prefix, "status"), status)
+      session$set_memory(paste0(prefix, "result"), if (identical(status, "completed")) result$text)
+    },
+
     # Build the effective system prompt with context injection.
     build_system_prompt = function(context = NULL, session = NULL) {
       parts <- character(0)

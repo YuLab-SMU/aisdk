@@ -1,5 +1,7 @@
 
 test_that("Agent initializes with skills='auto'", {
+  withr::local_envvar(c(HOME = withr::local_tempdir(), AISDK_SKILL_PATHS = NA))
+  withr::local_options(list(aisdk.skill_roots = character()))
   # Mock dir.exists to satisfy "auto" logic
   # Since we can't easily mock base R functions in this script without mockery or testthat::local_mock,
   # we will use a temporary directory structure.

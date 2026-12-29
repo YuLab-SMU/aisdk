@@ -36,6 +36,7 @@ This is the "API" that the LLM Manager uses for semantic routing.}
 \itemize{
 \item \href{#method-Agent-new}{\code{Agent$new()}}
 \item \href{#method-Agent-run}{\code{Agent$run()}}
+\item \href{#method-Agent-run_isolated}{\code{Agent$run_isolated()}}
 \item \href{#method-Agent-stream}{\code{Agent$stream()}}
 \item \href{#method-Agent-as_tool}{\code{Agent$as_tool()}}
 \item \href{#method-Agent-create_session}{\code{Agent$create_session()}}
@@ -121,6 +122,58 @@ session is created.}
 }
 \subsection{Returns}{
 A GenerateResult object from generate_text.
+}
+}
+\if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-Agent-run_isolated"></a>}}
+\if{latex}{\out{\hypertarget{method-Agent-run_isolated}{}}}
+\subsection{Method \code{run_isolated()}}{
+Execute a standalone task with fresh history, model cursor,
+memory and R bindings. Only the agent's system prompt and the supplied
+task are sent initially. No parent tools or session are inherited.
+Trusted tool closures can still access external state. This is not an
+OS sandbox. Check \code{result$task_state$status} before using the text.
+\subsection{Usage}{
+\if{html}{\out{<div class="r">}}\preformatted{Agent$run_isolated(
+  task,
+  allowed_tools = character(),
+  max_turns = 3L,
+  max_tool_calls = 2L,
+  max_tokens = 1024L,
+  timeout = 60,
+  hooks = NULL,
+  direct_tool = NULL
+)}\if{html}{\out{</div>}}
+}
+
+\subsection{Arguments}{
+\if{html}{\out{<div class="arguments">}}
+\describe{
+\item{\code{task}}{A single non-empty instruction.}
+
+\item{\code{allowed_tools}}{Names of explicitly permitted tools. Every selected
+tool must also have \code{meta$delegatable = TRUE}. Defaults to none.}
+
+\item{\code{max_turns}}{Upper bound on model calls including nested calls.}
+
+\item{\code{max_tool_calls}}{Upper bound on tool starts, including nested calls.}
+
+\item{\code{max_tokens}}{Output token limit requested per model call.}
+
+\item{\code{timeout}}{Time budget in seconds. Checked between operations and
+passed to model transports. R tools must cooperate.}
+
+\item{\code{hooks}}{Optional host-supplied hooks for this task.}
+
+\item{\code{direct_tool}}{Optionally require one exact invocation of the sole
+allowed tool. Its successful, non-empty string result becomes the
+answer without another model call. Use only for tools whose entire
+text output is safe to disclose. Other outcomes block the task.}
+}
+\if{html}{\out{</div>}}
+}
+\subsection{Returns}{
+A generation result with task state and usage.
 }
 }
 \if{html}{\out{<hr>}}

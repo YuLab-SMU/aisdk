@@ -1,3 +1,10 @@
+# aisdk (development version)
+
+* `Agent$run_isolated()` runs a bounded task with fresh session state. It
+  requires both a host allowlist and tool opt-in before any tools are usable.
+* Agent registry delegation rejects incomplete responses. Project model
+  settings now win when the global config uses a different spelling.
+
 # aisdk 1.5.0
 
 * New `use_codex_subscription()` and `use_claude_subscription()` connect aisdk

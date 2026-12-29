@@ -255,6 +255,8 @@ test_that("default_skill_roots includes user install paths and prioritizes proje
 })
 
 test_that("auto skill registry discovers project .skills directory", {
+  withr::local_envvar(c(HOME = withr::local_tempdir(), AISDK_SKILL_PATHS = NA))
+  withr::local_options(list(aisdk.skill_roots = character()))
   project_dir <- tempfile()
   skill_dir <- file.path(project_dir, ".skills", "project-skill")
   dir.create(skill_dir, recursive = TRUE)

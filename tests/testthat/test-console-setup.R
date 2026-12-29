@@ -17,6 +17,7 @@ test_that("read_console_env_file parses quoted values", {
 })
 
 test_that("discover_console_model_profiles finds project and global profiles", {
+  withr::local_envvar(c(XDG_CONFIG_HOME = tempfile(), AISDK_CONFIG_FILE = NA))
   project_path <- tempfile(fileext = ".Renviron")
   global_path <- tempfile(fileext = ".Renviron")
 
@@ -45,6 +46,7 @@ test_that("discover_console_model_profiles finds project and global profiles", {
 })
 
 test_that("discover_console_model_profiles includes backup base URLs", {
+  withr::local_envvar(c(XDG_CONFIG_HOME = tempfile(), AISDK_CONFIG_FILE = NA))
   project_path <- tempfile(fileext = ".Renviron")
   global_path <- tempfile(fileext = ".Renviron")
 
@@ -73,6 +75,7 @@ test_that("discover_console_model_profiles includes backup base URLs", {
 })
 
 test_that("discover_console_model_profiles includes aisdk.yaml profiles", {
+  withr::local_envvar(c(XDG_CONFIG_HOME = tempfile(), AISDK_CONFIG_FILE = NA))
   tmp <- tempfile("aisdk-config-")
   dir.create(tmp)
   old_wd <- getwd()
@@ -185,6 +188,7 @@ test_that("update_console_rprofile_default_model writes and replaces saved model
 })
 
 test_that("resolve_console_startup_model uses saved default and matching profile", {
+  withr::local_envvar(c(XDG_CONFIG_HOME = tempfile(), AISDK_CONFIG_FILE = NA))
   old_default <- getOption("aisdk.console_default_model")
   on.exit(options(aisdk.console_default_model = old_default), add = TRUE)
   options(aisdk.console_default_model = NULL)
@@ -219,6 +223,7 @@ test_that("resolve_console_startup_model uses saved default and matching profile
 })
 
 test_that("resolve_console_startup_model falls back when saved default is unusable", {
+  withr::local_envvar(c(XDG_CONFIG_HOME = tempfile(), AISDK_CONFIG_FILE = NA))
   old_default <- getOption("aisdk.console_default_model")
   on.exit(options(aisdk.console_default_model = old_default), add = TRUE)
   options(aisdk.console_default_model = NULL)
@@ -271,6 +276,7 @@ test_that("console_model_id_is_usable allows custom profiles without API keys", 
 # package (tests/testthat/test-console-status.R).
 
 test_that("prompt_console_provider_profile can choose an existing profile", {
+  withr::local_envvar(c(XDG_CONFIG_HOME = tempfile(), AISDK_CONFIG_FILE = NA))
   project_path <- tempfile(fileext = ".Renviron")
   global_path <- tempfile(fileext = ".Renviron")
   writeLines(c(
@@ -328,6 +334,7 @@ test_that("format_console_profile_choice uses compact labels", {
 })
 
 test_that("prompt_console_provider_profile supports manual setup and persistence seam", {
+  withr::local_envvar(c(XDG_CONFIG_HOME = tempfile(), AISDK_CONFIG_FILE = NA))
   project_path <- tempfile(fileext = ".Renviron")
   global_path <- tempfile(fileext = ".Renviron")
 
@@ -385,6 +392,7 @@ test_that("prompt_console_provider_profile supports manual setup and persistence
 })
 
 test_that("prompt_console_provider_profile can edit and overwrite an existing profile", {
+  withr::local_envvar(c(XDG_CONFIG_HOME = tempfile(), AISDK_CONFIG_FILE = NA))
   project_path <- tempfile(fileext = ".Renviron")
   global_path <- tempfile(fileext = ".Renviron")
   writeLines(c(
@@ -449,6 +457,7 @@ test_that("prompt_console_provider_profile can edit and overwrite an existing pr
 })
 
 test_that("prompt_console_provider_profile auto-detects custom endpoints and saves to yaml", {
+  withr::local_envvar(c(XDG_CONFIG_HOME = tempfile(), AISDK_CONFIG_FILE = NA))
   project_path <- tempfile(fileext = ".Renviron")
   global_path <- tempfile(fileext = ".Renviron")
   project_config_path <- tempfile(fileext = ".yaml")
@@ -535,6 +544,7 @@ test_that("prompt_console_provider_profile auto-detects custom endpoints and sav
 })
 
 test_that("prompt_console_provider_profile records detected Responses format with auto state", {
+  withr::local_envvar(c(XDG_CONFIG_HOME = tempfile(), AISDK_CONFIG_FILE = NA))
   project_path <- tempfile(fileext = ".Renviron")
   global_path <- tempfile(fileext = ".Renviron")
   project_config_path <- tempfile(fileext = ".yaml")
@@ -605,6 +615,7 @@ test_that("prompt_console_provider_profile records detected Responses format wit
 })
 
 test_that("prompt_console_provider_profile can edit dynamic YAML custom providers", {
+  withr::local_envvar(c(XDG_CONFIG_HOME = tempfile(), AISDK_CONFIG_FILE = NA))
   tmp <- tempfile("aisdk-config-")
   dir.create(tmp)
   project_path <- file.path(tmp, ".Renviron")
@@ -700,6 +711,7 @@ test_that("prompt_console_provider_profile can edit dynamic YAML custom provider
 })
 
 test_that("prompt_console_provider_profile supports custom API setup without API key", {
+  withr::local_envvar(c(XDG_CONFIG_HOME = tempfile(), AISDK_CONFIG_FILE = NA))
   project_path <- tempfile(fileext = ".Renviron")
   global_path <- tempfile(fileext = ".Renviron")
   project_config_path <- tempfile(fileext = ".yaml")
