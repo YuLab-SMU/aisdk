@@ -393,6 +393,7 @@ discover_console_yaml_profiles <- function(project_dir = getwd(),
     scope <- if (startsWith(path_norm, project_norm)) "project" else "global"
     default_model <- model_config_default_model(cfg)
     models <- cfg$models %||% list()
+    model_ids <- names(models) %||% character()
 
     for (provider_id in names(providers)) {
       provider_cfg <- providers[[provider_id]]
@@ -404,9 +405,11 @@ discover_console_yaml_profiles <- function(project_dir = getwd(),
         next
       }
 
-      matching_models <- names(models)[startsWith(names(models), paste0(provider_id, ":"))]
-      if (length(matching_models) == 0 && !is.null(default_model) && startsWith(default_model, paste0(provider_id, ":"))) {
-        matching_models <- default_model
+      # A gateway can change default_model independently of per-model options.
+      prefix <- paste0(provider_id, ":")
+      matching_models <- model_ids[startsWith(model_ids, prefix)]
+      if (!is.null(default_model) && startsWith(default_model, prefix)) {
+        matching_models <- c(matching_models, default_model)
       }
       if (length(matching_models) == 0) {
         provider_model <- provider_cfg$model %||% NULL
@@ -801,7 +804,7 @@ console_probe_request <- function(url, headers, body, timeout_seconds = 8) {
   req <- prepare_json_post_request(req, body)
   req <- httr2::req_timeout(req, timeout_seconds)
   req <- httr2::req_error(req, is_error = function(resp) FALSE)
-  resp <- httr2::req_perform(req)
+  resp <- perform_request(req)
   list(
     status = httr2::resp_status(resp),
     text = tryCatch(httr2::resp_body_string(resp), error = function(e) "")

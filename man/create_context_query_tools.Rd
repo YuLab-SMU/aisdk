@@ -14,5 +14,8 @@ A list of \code{Tool} objects.
 }
 \description{
 Create ordinary \code{Tool} objects for searching handles, resolving handles,
-peeking live R objects, and launching bounded child sessions.
+peeking live R objects, and launching bounded child sessions. The
+\code{context_get} tool accepts a zero-based \code{offset}, \code{limit} and optional
+\code{columns} for large tool results. Each page is bounded to 4096 characters
+or up to 50 table rows. Use the returned \code{next_offset} to continue.
 }

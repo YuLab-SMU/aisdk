@@ -70,26 +70,35 @@ terminal backend (\code{\link[=create_stream_renderer]{create_stream_renderer()}
 object (e.g. from a web UI, \code{\link[=create_capture_renderer]{create_capture_renderer()}}, or
 \code{\link[=create_null_renderer]{create_null_renderer()}}) to render agent output elsewhere.}
 
-\item{on_event}{Optional \verb{function(event)} receiving the typed event stream
-instead of the plain \code{callback} — useful to render reasoning, tool calls,
-and answer text distinctly. Each \code{event} is a list with \code{type}, \code{text},
-\code{done}, \code{step}, and a \code{reason}. Types: \code{"thinking_text"} (provider
-reasoning), \code{"text_delta"} (streamed answer text), \code{"intermediate_text"}
-(text before a tool call / protocol correction), \code{"final_text"} (the final
-answer), and \code{"done"}. When \code{on_event} is supplied the plain \code{callback} does
-not fire — read answer text from \code{"text_delta"} events instead.}
+\item{on_event}{Optional \verb{function(event)} receiving typed events in place
+of the plain per-model \code{callback}. Each event includes \code{type}, \code{text},
+\code{done}, \code{run_id}, \code{sequence}, \code{step}, \code{attempt} and \code{reason}. Text events
+include \code{"thinking_text"}, \code{"text_delta"}, \code{"intermediate_text"} and
+\code{"final_text"}. Tool events (\code{"tool_start"} and \code{"tool_result"}) include
+\code{tool_call_id} and \code{status}. One \code{"done"} event reports the task status
+and reason, including on blocking, error or cancellation.}
 
 \item{.stream_event_callback}{Internal callback for typed stream events.
 Superseded by \code{on_event} when both are given.}
 
-\item{...}{Additional arguments passed to the model.}
+\item{...}{Additional model arguments. A named \code{context_window} sets
+the local token budget. The runtime checks the assembled input, including
+tools, before each model call. It reserves output space and a safety
+margin. If the result still cannot fit, the call is blocked with
+\code{context_limit}. Estimates can differ from provider token counts.}
 }
 \value{
-A GenerateResult object (accumulated from the stream).
+A GenerateResult object accumulated from the stream, with the
+same per-call \code{usage_records} and \code{usage_coverage} as \code{\link[=generate_text]{generate_text()}}.
 }
 \description{
 Generate text using a language model with streaming output.
 This function provides a real-time stream of tokens through a callback.
+}
+\details{
+See \code{\link[=generate_text]{generate_text()}} for optional tool and skill discovery and
+\code{\link[=execute_tool_calls]{execute_tool_calls()}} for bounded HTTP concurrency. A streamed tool
+call is scheduled only after its arguments have been fully received.
 }
 \examples{
 \donttest{

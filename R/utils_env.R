@@ -270,7 +270,7 @@ fetch_api_models <- function(provider, api_key = NULL, base_url = NULL) {
         req <- httr2::req_headers(req, !!!headers)
         req <- httr2::req_retry(req, max_tries = 2)
 
-        resp <- httr2::req_perform(req)
+        resp <- perform_request(req)
         data <- httr2::resp_body_json(resp)
 
         models_list <- vapply(data$data, function(m) m$id, character(1))

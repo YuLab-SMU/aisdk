@@ -18,11 +18,15 @@ run_eval_suite(tasks, model = NULL, registry = NULL, ...)
 \value{
 An \code{aisdk_eval_suite_result}: a list with \code{tasks} (per-task
 name/passed/total_tokens/cost_usd/steps), \code{pass_rate}, \code{n}, \code{passed},
-\code{total_tokens}, and \code{total_cost}.
+\code{total_tokens}, \code{total_cost} and \code{usage_coverage}. Totals include known
+calls. Inspect \code{known_calls} and \code{priced_calls} against \code{model_calls}
+to identify incomplete totals.
 }
 \description{
 Run a bank of \code{\link[=eval_task]{eval_task()}}s against a model, grade each with its \code{check},
 and aggregate the results — pass rate plus the token and cost regression
 signals the runtime already captures. This is the harness the \verb{expect_*}
 assertions plug into for regression testing across many cases.
+Each task starts with an independent Responses cursor. Incomplete tasks
+fail without calling their grading function.
 }

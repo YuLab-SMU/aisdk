@@ -512,6 +512,7 @@ create_markdown_stream_renderer <- function() {
 
 #' @keywords internal
 cli_tool_start <- function(name, arguments) {
+  if (!diagnostic_content_enabled()) arguments <- list(summary = diagnostic_size(arguments))
   app_state <- get_console_app_state()
   if (!is.null(app_state) && is.function(app_state$record_tool_start)) {
     app_state$record_tool_start(name, arguments)
@@ -557,17 +558,31 @@ cli_tool_start <- function(name, arguments) {
 
 #' @keywords internal
 cli_tool_result <- function(name, result, success = TRUE, raw_result = result) {
+  display_status <- if (is.list(raw_result) && identical(raw_result$error_type %||% NULL, "invalid_tool_arguments")) {
+    "invalid_arguments"
+  } else {
+    NULL
+  }
+  if (!diagnostic_content_enabled()) {
+    success <- !tool_result_failed(result, success)
+    orig_raw <- raw_result
+    result <- diagnostic_size(result)
+    if (is.list(orig_raw) && !is.null(orig_raw$error_type)) {
+      raw_result <- list(error = isTRUE(orig_raw$error), error_type = orig_raw$error_type)
+    } else {
+      raw_result <- result
+      msgs <- attr(orig_raw, "aisdk_messages", exact = TRUE)
+      warns <- attr(orig_raw, "aisdk_warnings", exact = TRUE)
+      if (!is.null(msgs)) attr(raw_result, "aisdk_messages") <- msgs
+      if (!is.null(warns)) attr(raw_result, "aisdk_warnings") <- warns
+    }
+  }
   app_state <- get_console_app_state()
   if (!is.null(app_state) && is.function(app_state$record_tool_result)) {
     app_state$record_tool_result(name, result, success = success, raw_result = raw_result)
   }
 
   failed <- tool_result_failed(result, success)
-  display_status <- if (is.list(raw_result) && identical(raw_result$error_type %||% NULL, "invalid_tool_arguments")) {
-    "invalid_arguments"
-  } else {
-    NULL
-  }
 
   if (tool_log_is_compact()) {
     label <- compact_tool_result_label(name, result, success = !failed, display_status = display_status)

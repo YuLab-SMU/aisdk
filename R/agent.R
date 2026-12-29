@@ -109,7 +109,7 @@ Agent <- R6::R6Class(
     #'   session is created.
     #' @param context Optional additional context to inject (e.g., from parent agent).
     #' @param model Optional model override. Uses session's model if not provided.
-    #' @param max_steps Maximum ReAct loop iterations. Default 10.
+    #' @param max_steps Steps per execution window. Default 10.
     #' @param ... Additional arguments passed to generate_text.
     #' @return A GenerateResult object from generate_text.
     run = function(task,
@@ -170,7 +170,7 @@ Agent <- R6::R6Class(
     #' @param session Optional ChatSession for shared state.
     #' @param context Optional additional context to inject.
     #' @param model Optional model override.
-    #' @param max_steps Maximum ReAct loop iterations. Default 10.
+    #' @param max_steps Steps per execution window. Default 10.
     #' @param ... Additional arguments passed to stream_text.
     #' @return A GenerateResult object (accumulated).
     stream = function(task,
@@ -233,7 +233,7 @@ Agent <- R6::R6Class(
     #' @return A Tool object that wraps this agent.
     as_tool = function() {
       agent_ref <- self
-      Tool$new(
+      tool(
         name = paste0("delegate_to_", self$name),
         description = paste0(
           "Delegate a task to the ", self$name, " agent. ",
@@ -241,10 +241,19 @@ Agent <- R6::R6Class(
         ),
         parameters = z_object(
           task = z_string("The task to delegate to this agent."),
-          context = z_string("Optional additional context for the agent.")
+          context = z_string("Optional additional context for the agent."),
+          .required = "task"
         ),
         execute = function(task, context = NULL) {
-          result <- agent_ref$run(task = task, context = context)
+          if (missing(task) || !is.character(task) || length(task) != 1L ||
+              is.na(task) || !nzchar(trimws(task))) {
+            rlang::abort("Delegation requires a non-empty task.")
+          }
+          model <- isolate_response_model(agent_ref$model)
+          result <- agent_ref$run(task = task, context = context, model = model)
+          if (!identical(result$task_state$status, "completed")) {
+            rlang::abort(paste("Delegated task stopped:", result$decision$reason %||% result$task_state$status))
+          }
           # Return the text result for the Manager to process
           result$text
         }

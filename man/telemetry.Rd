@@ -4,7 +4,9 @@
 \alias{Telemetry}
 \title{Telemetry Class}
 \description{
-R6 class for logging events in a structured format (JSON).
+R6 class for logging structured events. Content and argument
+values are omitted by default. Set
+\code{options(aisdk.diagnostics.include_content = TRUE)} for detailed logging.
 }
 \section{Public fields}{
 \if{html}{\out{<div class="r6-fields">}}
@@ -43,7 +45,7 @@ Initialize Telemetry
 \subsection{Arguments}{
 \if{html}{\out{<div class="arguments">}}
 \describe{
-\item{\code{trace_id}}{Optional trace ID. If NULL, generates a random one.}
+\item{\code{trace_id}}{Optional trace ID. If NULL, generates a unique ID without consuming the R RNG.}
 
 \item{\code{emit}}{Logical; when TRUE, events are printed as JSON lines.}
 }

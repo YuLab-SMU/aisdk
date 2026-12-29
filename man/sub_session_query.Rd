@@ -20,18 +20,26 @@ sub_session_query(
 
 \item{context_handles}{Optional context handle IDs to summarize for the child.}
 
-\item{max_turns}{Maximum child generation/tool turns.}
+\item{max_turns}{Hard cap on main model turns. Zero prevents model calls.}
 
-\item{budget}{Optional budget metadata recorded in the result.}
+\item{budget}{Optional metadata. Named list entries \code{max_model_calls} and
+\code{max_tool_calls} additionally bound model calls and tool starts.}
 
-\item{timeout}{Optional timeout in seconds. Currently recorded as metadata.}
+\item{timeout}{Optional seconds available for the child. Checked between
+operations and passed to model transports. Running R tools are cooperative.}
 }
 \value{
-A compact sub-session result list.
+A compact result including \code{success}, \code{status}, \code{reason} and
+\code{turns} (main model calls, excluding individual messages). \code{usage},
+\code{usage_coverage} and \code{cost_usd} summarize billable work. Parent totals
+already include this work when the child ran inside a tool.
 }
 \description{
-Creates a scoped child \code{ChatSession} for a focused task. The child uses an
-environment whose parent is the parent session environment, so writes stay in
-the child scope. Only a compact result summary and trace are written back to
-the parent context state.
+Creates a child with separate history, memory and R bindings. Its context
+tools can read explicitly selected parent handles. Parent tool approvals
+still apply. Set a tool's \code{meta$delegatable} to FALSE to exclude it.
+Computer tools, R execution, skill scripts and agent delegation require
+explicit opt-in via \code{meta$delegatable = TRUE}.
+External effects of arbitrary user functions cannot be isolated by an R
+environment. Recursive sub-session delegation is disabled.
 }

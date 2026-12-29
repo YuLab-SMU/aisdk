@@ -47,3 +47,12 @@
 #' @importFrom processx process
 #' @importFrom digest digest
 NULL
+
+.onLoad <- function(libname, pkgname) {
+  # Record the main R process PID at load time (never top-level, which would
+  # bake the R CMD INSTALL build PID into the lazy-load database) so any
+  # subsequent fork (including direct parallel::mclapply()) detects a PID
+  # mismatch and avoids reusing parent HTTP keep-alive sockets.
+  .aisdk_http_fork_state$owner_pid <- Sys.getpid()
+  invisible(NULL)
+}

@@ -962,3 +962,236 @@ test_that("assemble_session_messages returns the base system prompt as the cache
                                             system = NULL, persist = FALSE)
   expect_null(res2$system_cache_prefix)
 })
+
+# --- M1-M4: Systematic Large-Context Auto-Compaction Tests -------------------
+
+test_that("M1: ChatSession$send runs LLM compaction at most once per turn, uses hysteresis & O(delta) folding, and accounts compaction cost", {
+  source(test_path("helper-mock.R"))
+  withr::local_options(aisdk.compaction_stride = 4L, aisdk.model_pricing = list(
+    "mock-model" = list(input = 1.0, output = 2.0)
+  ))
+
+  comp_prompts <- character()
+  comp_model <- R6::R6Class("CompactionSpyModel", inherit = MockModel, public = list(
+    do_generate = function(params) {
+      user_msg <- tail(params$messages, 1L)[[1L]]$content
+      comp_prompts <<- c(comp_prompts, user_msg)
+      GenerateResult$new(
+        text = sprintf("<analysis>draft</analysis>\n<summary>Fold #%d: KEEP PROJECT-ALPHA-1.</summary>", length(comp_prompts)),
+        finish_reason = "stop",
+        usage = list(prompt_tokens = 200, completion_tokens = 50, total_tokens = 250)
+      )
+    }
+  ))$new()
+  withr::local_options(aisdk.compaction_model = comp_model)
+
+  main_model <- R6::R6Class("MainSpyModel", inherit = MockModel, public = list(
+    do_generate = function(params) {
+      GenerateResult$new(
+        text = "ok",
+        finish_reason = "stop",
+        usage = list(prompt_tokens = 150, completion_tokens = 20, total_tokens = 170)
+      )
+    }
+  ))$new()
+
+  s <- create_chat_session(model = main_model, system_prompt = "Base")
+  s$set_model_options(context_window = 2400L, max_output_tokens = 256L)
+  s$set_context_management_config(create_context_management_config(
+    mode = "basic",
+    context_window_override = 2400L
+  ))
+  # Pre-populate 14 turns (28 messages, ~2500+ tokens) so Turn 1 triggers initial compaction
+  for (i in seq_len(14L)) {
+    s$append_message("user", sprintf("Turn %02d note: %s", i, strrep("alpha ", 55L)))
+    s$append_message("assistant", sprintf("Reply %02d: %s", i, strrep("beta ", 55L)))
+  }
+
+  # Turn 1: initial LLM compaction runs ONCE before send, NOT again in refresh_context_state()
+  r1 <- s$send("continue step A")
+  expect_equal(length(comp_prompts), 1L)
+  # <analysis> scratchpad is stripped before saving rolling_summary
+  expect_false(grepl("<analysis>", s$get_context_state()$rolling_summary, fixed = TRUE))
+  expect_match(s$get_context_state()$rolling_summary, "Fold #1: KEEP PROJECT-ALPHA-1.", fixed = TRUE)
+  # Compaction call is recorded in usage_records with purpose == "compaction" and priced
+  purposes <- vapply(r1$usage_records, function(x) x$purpose %||% "", character(1))
+  expect_true("compaction" %in% purposes)
+  expect_equal(r1$usage_coverage$model_calls, 2L)
+  expect_equal(r1$usage$total_tokens, 250 + 170)
+
+  # Turn 2 (small follow-up): hysteresis holds summary byte-identical -> 0 extra LLM compaction calls!
+  summary_after_t1 <- s$get_context_state()$rolling_summary
+  r2 <- s$send("tiny follow-up")
+  expect_equal(length(comp_prompts), 1L)
+  expect_identical(s$get_context_state()$rolling_summary, summary_after_t1)
+  expect_equal(r2$usage_coverage$model_calls, 1L)
+
+  # Add enough turns to cross stride (4 messages) -> incremental O(delta) fold includes EXISTING SUMMARY
+  for (j in 1:4) {
+    s$append_message("user", sprintf("Extra %d: %s", j, strrep("gamma ", 60L)))
+    s$append_message("assistant", sprintf("Ack %d: %s", j, strrep("delta ", 60L)))
+  }
+  r3 <- s$send("next milestone")
+  expect_equal(length(comp_prompts), 2L)
+  expect_match(comp_prompts[[2L]], "EXISTING SUMMARY", fixed = TRUE)
+  expect_match(comp_prompts[[2L]], "Fold #1: KEEP PROJECT-ALPHA-1.", fixed = TRUE)
+  expect_match(comp_prompts[[2L]], "NEWLY EVICTED MESSAGES", fixed = TRUE)
+})
+
+test_that("M1: LLM compaction circuit breaker trips after 3 consecutive failures and falls back cleanly", {
+  source(test_path("helper-mock.R"))
+  calls <- 0L
+  broken <- R6::R6Class("BrokenCompactModel", inherit = MockModel, public = list(
+    do_generate = function(params) {
+      calls <<- calls + 1L
+      stop("upstream 503")
+    }
+  ))$new()
+  withr::local_options(aisdk.compaction_model = broken, aisdk.compaction_stride = 1L)
+
+  s <- create_chat_session(model = MockModel$new(), system_prompt = "Base")
+  s$set_context_management_config(create_context_management_config(
+    mode = "basic",
+    context_window_override = 100L
+  ))
+  for (i in seq_len(10L)) {
+    s$append_message("user", paste("msg", i, strrep("word ", 20L)))
+    s$append_message("assistant", paste("rep", i, strrep("word ", 20L)))
+  }
+
+  for (k in 1:5) {
+    s$append_message("user", paste("extra-u", k, strrep("word ", 20L)))
+    s$append_message("assistant", paste("extra-a", k, strrep("word ", 20L)))
+    asmb <- aisdk:::assemble_session_messages(s, persist = TRUE, allow_llm_compaction = TRUE)
+    expect_true(nzchar(asmb$state$rolling_summary))
+  }
+  # After 3 consecutive failures, circuit breaker opens and stops calling the broken model.
+  expect_equal(calls, 3L)
+  expect_gte(s$get_context_state()$compaction_failures, 3L)
+})
+
+test_that("M2: context_tokens charges dense code/JSON higher than plain prose and online calibration adjusts estimates", {
+  prose <- paste(rep("hello world simple plain english prose text", 40L), collapse = " ")
+  code_json <- paste(rep('{"id":12345,"fn":"edgeR::glmQLFit(y, design=d)","val":0.142}', 28L), collapse = "\n")
+  # Roughly equal byte length, but dense code/JSON should produce a higher token estimate per byte
+  expect_gt(
+    aisdk:::context_tokens(code_json) / nchar(code_json, type = "bytes"),
+    aisdk:::context_tokens(prose) / nchar(prose, type = "bytes")
+  )
+
+  # Online API calibration updates session metadata and tightens preflight estimates
+  cal_env <- getFromNamespace(".aisdk_token_calibration", "aisdk")
+  old_val <- cal_env[["mock:cal-model"]]
+  on.exit({
+    if (is.null(old_val)) {
+      if (exists("mock:cal-model", envir = cal_env, inherits = FALSE)) rm("mock:cal-model", envir = cal_env)
+    } else {
+      cal_env[["mock:cal-model"]] <- old_val
+    }
+  }, add = TRUE)
+
+  m <- R6::R6Class("CalModel", inherit = MockModel, public = list(
+    do_generate = function(params) {
+      GenerateResult$new(
+        text = "ok",
+        finish_reason = "stop",
+        usage = list(prompt_tokens = 1100, completion_tokens = 10, total_tokens = 1110)
+      )
+    }
+  ))$new()
+  m$provider <- "mock"
+  m$model_id <- "cal-model"
+
+  s <- create_chat_session(model = m)
+  s$set_model_options(context_window = 4096L)
+  r1 <- s$send(strrep("calibration payload word ", 120L))
+  cal <- s$get_metadata("token_calibration")
+  expect_true(is.list(cal) && is.finite(cal$factor) && cal$factor > 1.0)
+  expect_gt(aisdk:::get_token_calibration_factor(s, "mock:cal-model"), 1.0)
+
+  # Clearing history resets session calibration cleanly
+  s$clear_history()
+  expect_null(s$get_metadata("token_calibration"))
+})
+
+test_that("M3: salience deterministic compaction filters boilerplate, preserves middle-span facts, and builds searchable transcript segments", {
+  withr::local_options(aisdk.compaction_model = NULL)
+  s <- create_chat_session(model = MockModel$new(), system_prompt = "Base")
+  s$set_context_management_config(create_context_management_config(
+    mode = "adaptive",
+    context_window_override = 10000L
+  ))
+
+  filler <- paste(
+    "QC metrics: reads_mapped=48,210,334; duplication_rate=0.142.",
+    "fit_001 <- edgeR::glmQLFit(y_norm, design, robust = TRUE)",
+    "Observation: cluster_01 shows stable marker expression across replicates.",
+    sep = "\n"
+  )
+  for (turn in seq_len(24L)) {
+    extra <- if (turn == 1L) {
+      "PROJECT CODENAME: PROJECT-ATLAS-904. Hard constraint: MAX_RETRY_BUDGET = 7."
+    } else if (turn == 7L) {
+      "DECISION: Switch normalization pipeline from DESeq2 to edgeR-TMM with prior.count = 2."
+    } else if (turn == 11L) {
+      "UNRESOLVED BUG-412: Batch effect in lane_B causes FDR inflation above 0.15."
+    } else if (turn == 14L) {
+      "PARAMETER CONSTRAINT: CUTOFF_LFC = 1.75 and MIN_CELLS = 42."
+    } else {
+      ""
+    }
+    s$append_message("user", paste(sprintf("Turn %02d note. %s", turn, extra), strrep(filler, 4L), sep = "\n"))
+    s$append_message("assistant", paste(sprintf("Acknowledged turn %02d.", turn), strrep(filler, 3L), sep = "\n"))
+  }
+
+  asmb <- aisdk:::assemble_session_messages(s, persist = TRUE)
+  summary_txt <- asmb$state$rolling_summary
+  expect_match(summary_txt, "ATLAS-904", fixed = TRUE)
+  expect_match(summary_txt, "edgeR-TMM", fixed = TRUE)
+  expect_match(summary_txt, "BUG-412", fixed = TRUE)
+  expect_match(summary_txt, "CUTOFF_LFC = 1.75", fixed = TRUE)
+
+  # Multiple chunked transcript segments are stored and inspectable via context_get(detail = "full")
+  segs <- asmb$state$transcript_segments
+  expect_gte(length(segs), 3L)
+  expect_true(all(vapply(segs, function(seg) !is.null(seg$id) && nzchar(seg$detail %||% ""), logical(1))))
+  handles <- list_context_handles(s, state = asmb$state, persist = FALSE)
+  tr_handles <- Filter(function(h) identical(h$kind, "transcript"), handles)
+  expect_gte(length(tr_handles), 3L)
+  got <- context_get(s, tr_handles[[1L]]$id, detail = "full")
+  expect_match(got$content, "Archived transcript segment", fixed = TRUE)
+})
+
+test_that("M4: token-budget cut triggers Layer 1 on few-message huge payloads and preserves deep tool-pair ID invariants", {
+  withr::local_options(aisdk.compaction_model = NULL)
+  # Case A: Only 8 messages (<= recent_n = 12), but ~40K tokens under 16K window -> Layer 1 MUST compact!
+  s <- create_chat_session(model = MockModel$new(), system_prompt = "Base")
+  s$set_context_management_config(create_context_management_config(
+    mode = "basic",
+    context_window_override = 16384L
+  ))
+  for (k in 1:4) {
+    s$append_message("user", paste(sprintf("Document %d (DOC_ID=DOC-%02d):", k, k), strrep("telemetry_payload ", 2200L)))
+    s$append_message("assistant", sprintf("Acknowledged document %d.", k))
+  }
+  asmb <- aisdk:::assemble_session_messages(s, persist = TRUE)
+  expect_gt(asmb$state$compacted_message_count, 0L)
+  expect_lt(length(asmb$messages), 8L)
+  expect_match(asmb$state$rolling_summary, "DOC-01", fixed = TRUE)
+
+  # Case B: Deep tool_use/tool_result closure across non-adjacent messages in kept tail
+  msgs <- list(
+    list(role = "user", content = "start"),
+    list(role = "assistant", content = "", tool_calls = list(
+      list(id = "tc_1", name = "fetch", arguments = list()),
+      list(id = "tc_2", name = "fetch", arguments = list())
+    )),
+    list(role = "tool", tool_call_id = "tc_1", name = "fetch", content = "res1"),
+    list(role = "user", content = "interleaved note"),
+    list(role = "tool", tool_call_id = "tc_2", name = "fetch", content = "res2"),
+    list(role = "assistant", content = "final")
+  )
+  # Cutting at index 3 would keep msg 4 (user) + msg 5 (tool tc_2) without msg 2 (assistant tool_calls)!
+  adjusted <- aisdk:::adjust_compacted_count_for_tool_pairs(msgs, 3L)
+  expect_equal(adjusted, 1L)
+})

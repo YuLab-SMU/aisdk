@@ -15,11 +15,14 @@ expect_run_within(
 \arguments{
 \item{result}{A generation result from \code{generate_text()}.}
 
-\item{max_tokens}{Optional cap on \code{result$usage$total_tokens}.}
+\item{max_tokens}{Optional cap on \code{result$usage$total_tokens}. Set
+\code{options(aisdk.eval.strict_usage = TRUE)} to fail this check if any call
+has unknown token usage. By default, only known counts are checked.}
 
 \item{max_steps}{Optional cap on \code{result$steps}.}
 
-\item{max_tool_calls}{Optional cap on the number of tool calls made.}
+\item{max_tool_calls}{Optional cap on tool starts, including nested calls
+and retries. Falls back to the request count for older results.}
 
 \item{info}{Optional context for the failure message.}
 }

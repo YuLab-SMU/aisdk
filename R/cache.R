@@ -32,6 +32,8 @@ cache_tool <- function(tool, cache = NULL) {
     name = tool$name,
     description = paste(tool$description, "(Cached)"),
     parameters = tool$parameters,
+    layer = tool$layer,
+    meta = tool$meta,
     execute = function(args) {
       memoised_run(args)
     }

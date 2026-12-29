@@ -215,16 +215,22 @@ create_config_custom_provider <- function(provider_id, provider_cfg) {
     rlang::abort(sprintf("Configured provider `%s` must define `base_url`.", provider_id))
   }
   wire_api <- normalize_wire_api(provider_cfg$wire_api %||% provider_cfg$api_format)
-  create_custom_provider(
+  args <- list(
     provider_name = provider_id,
     base_url = base_url,
     api_key = model_config_provider_api_key(provider_cfg),
     api_format = wire_api,
-    use_max_completion_tokens = normalize_config_bool(provider_cfg$use_max_completion_tokens, default = FALSE),
     disable_stream_options = normalize_config_bool(provider_cfg$disable_stream_options, default = TRUE),
     supports_native_tools = normalize_config_bool(provider_cfg$supports_native_tools, default = FALSE),
     responses_state_mode = model_config_responses_state_mode(provider_cfg)
   )
+  if (!is.null(list_get_exact(provider_cfg, "use_max_completion_tokens"))) {
+    args$use_max_completion_tokens <- normalize_config_bool(
+      list_get_exact(provider_cfg, "use_max_completion_tokens"),
+      default = FALSE
+    )
+  }
+  do.call(create_custom_provider, args)
 }
 
 #' @keywords internal
@@ -237,7 +243,8 @@ register_configured_model_providers <- function(registry, config = load_model_co
   for (provider_id in names(providers)) {
     id <- normalize_model_provider_id(provider_id)
     provider_cfg <- providers[[provider_id]]
-    if (!is.list(provider_cfg)) {
+    # Removing the last managed YAML key can leave an empty provider mapping.
+    if (!is.list(provider_cfg) || length(provider_cfg) == 0) {
       next
     }
     provider_type <- tolower(trimws(as.character(provider_cfg$type %||% "custom")))
@@ -309,6 +316,85 @@ model_config_runtime_options <- function(model_id = NULL, config = load_model_co
     return(list())
   }
   compact_model_runtime_options(runtime)
+}
+
+#' @keywords internal
+normalize_pricing_entry <- function(entry, require_usd = FALSE) {
+  if (!is.list(entry) || length(entry) == 0L) {
+    return(NULL)
+  }
+  if (isTRUE(require_usd)) {
+    unit <- list_get_exact(entry, "unit")
+    if (!is.null(unit)) {
+      unit_str <- tolower(trimws(as.character(unit[[1L]] %||% "")))
+      if (nzchar(unit_str) && !grepl("^usd\\b", unit_str)) {
+        return(NULL)
+      }
+    }
+  }
+  parse_rate <- function(val) {
+    if (is.null(val) || length(val) != 1L) return(NULL)
+    num <- suppressWarnings(as.numeric(val))
+    if (length(num) != 1L || !is.finite(num) || num < 0) return(NULL)
+    num
+  }
+  input <- parse_rate(list_get_exact(entry, "input"))
+  output <- parse_rate(list_get_exact(entry, "output"))
+  if (is.null(input) || is.null(output)) {
+    return(NULL)
+  }
+  out <- list(input = input, output = output)
+  cache_read <- parse_rate(
+    list_get_exact(entry, "cache_read") %||%
+      list_get_exact(entry, "input_cache_hit") %||%
+      list_get_exact(entry, "cache_hit")
+  )
+  cache_write <- parse_rate(list_get_exact(entry, "cache_write"))
+  if (!is.null(cache_read)) out$cache_read <- cache_read
+  if (!is.null(cache_write)) out$cache_write <- cache_write
+  out
+}
+
+#' @keywords internal
+model_config_pricing <- function(model_id = NULL, config = load_model_config()) {
+  if (is.null(model_id) || !is.character(model_id) || length(model_id) == 0L) {
+    return(NULL)
+  }
+  raw_id <- trimws(model_id[[1L]] %||% "")
+  if (!nzchar(raw_id)) {
+    return(NULL)
+  }
+  models <- config$models %||% list()
+  model_cfg <- NULL
+  if (is.list(models) && length(models) > 0L) {
+    model_cfg <- list_get_exact(models, raw_id)
+    if (is.null(model_cfg)) {
+      keys <- names(models)
+      key_lower <- tolower(trimws(keys))
+      key_norm <- vapply(keys, normalize_pricing_model_id, character(1), USE.NAMES = FALSE)
+      candidates <- unique(c(
+        tolower(raw_id),
+        pricing_lookup_candidates(raw_id)
+      ))
+      for (cand in candidates) {
+        hit <- which(key_lower == cand | key_norm == cand)
+        if (length(hit) > 0L) {
+          model_cfg <- models[[hit[[1L]]]]
+          break
+        }
+      }
+    }
+  }
+  default_model_id <- model_config_default_model(config)
+  if ((is.null(model_cfg) || !is.list(model_cfg)) &&
+      !is.null(default_model_id) &&
+      identical(tolower(raw_id), tolower(trimws(default_model_id)))) {
+    model_cfg <- config
+  }
+  if (!is.list(model_cfg)) {
+    return(NULL)
+  }
+  normalize_pricing_entry(list_get_exact(model_cfg, "pricing"), require_usd = FALSE)
 }
 
 #' @keywords internal

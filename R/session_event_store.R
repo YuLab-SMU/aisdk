@@ -29,11 +29,11 @@ session_store_id <- function(session = NULL) {
     if (is.character(existing) && length(existing) == 1L && nzchar(existing)) {
       return(existing)
     }
-    id <- paste0("session_", generate_stable_id("console_session", Sys.time(), stats::runif(1)))
+    id <- runtime_id("session_")
     session$set_metadata("console_session_id", id)
     return(id)
   }
-  paste0("session_", generate_stable_id("console_session", Sys.time(), stats::runif(1)))
+  runtime_id("session_")
 }
 
 #' @keywords internal
@@ -69,7 +69,9 @@ session_event_path <- function(session = NULL, startup_dir = getwd()) {
 #'
 #' Serializes one event as a JSON line and appends it to the session's event
 #' log. Events carry a type, the active branch id, a visibility flag, and an
-#' arbitrary JSON-serializable payload.
+#' arbitrary JSON-serializable payload. Visible transcript entries preserve
+#' their content. By default diagnostics replace content fields with sizes.
+#' Set `options(aisdk.diagnostics.include_content = TRUE)` to keep details.
 #'
 #' @param session A `ChatSession` object.
 #' @param type Event type string (e.g. `"message"`, `"branch"`).
@@ -91,8 +93,12 @@ session_append_event <- function(session,
                                  branch_id = NULL) {
   path <- session_event_path(session, startup_dir = startup_dir)
   branch_id <- branch_id %||% session$get_metadata("console_branch_id", default = "main")
+  message <- type %in% c("message", "custom_message") || isTRUE(visible)
+  heads <- session$get_metadata("console_message_heads", list())
+  if (!message) payload <- diagnostic_payload(payload)
   event <- list(
-    event_id = paste0("evt_", generate_stable_id("event", Sys.time(), stats::runif(1))),
+    parent_message_id = heads[[branch_id]],
+    event_id = runtime_id("evt_"),
     timestamp = format(Sys.time(), "%Y-%m-%dT%H:%M:%OS3%z"),
     type = type,
     branch_id = branch_id,
@@ -101,6 +107,10 @@ session_append_event <- function(session,
   )
   line <- jsonlite::toJSON(event, auto_unbox = TRUE, null = "null")
   cat(line, "\n", file = path, append = TRUE, sep = "")
+  if (message) {
+    heads[[branch_id]] <- event$event_id
+    session$set_metadata("console_message_heads", heads)
+  }
   invisible(event)
 }
 
@@ -142,13 +152,23 @@ session_read_events <- function(session = NULL, path = NULL, startup_dir = getwd
   events <- lapply(lines, function(line) {
     tryCatch(jsonlite::fromJSON(line, simplifyVector = FALSE), error = function(e) NULL)
   })
-  Filter(Negate(is.null), events)
+  events <- Filter(Negate(is.null), events)
+  if (!is.null(session) && length(session$get_metadata("console_branch_tree")$branches) > 1L) {
+    heads <- session$get_metadata("console_message_heads")
+    if (length(heads)) {
+      branch <- session$get_metadata("console_branch_id", "main")
+      attr(events, "branch_head") <- heads[[branch]] %||% ""
+    }
+  }
+  events
 }
 
 #' Extract Visible Messages from Session Events
 #'
 #' Filters an event list down to user-visible transcript entries and returns
-#' their message payloads.
+#' their message payloads. For a branched session, [session_read_events()]
+#' records the active head so only its ancestors are shown. A plain event list
+#' without branch metadata keeps the legacy unfiltered behavior.
 #'
 #' @param events A list of event records, as returned by
 #'   [session_read_events()].
@@ -162,6 +182,20 @@ session_event_visible_messages <- function(events) {
       isTRUE(event$visible)
   }, events %||% list())
 
+  head <- attr(events, "branch_head", exact = TRUE)
+  if (!is.null(head)) {
+    # Parent pointers capture the exact fork point, including nested forks.
+    ids <- vapply(visible, function(e) e$event_id %||% "", "")
+    keep <- logical(length(ids))
+    for (i in rev(seq_along(ids))) {
+      if (!nzchar(head)) break
+      if (identical(ids[[i]], head)) {
+        keep[i] <- TRUE
+        head <- visible[[i]]$parent_message_id %||% ""
+      }
+    }
+    visible <- visible[keep]
+  }
   lapply(visible, function(event) {
     payload <- event$payload %||% list()
     payload$message %||% payload
@@ -208,7 +242,9 @@ session_set_branch_tree <- function(session, tree) {
 
 #' Fork a New Conversation Branch
 #'
-#' Creates a new branch off the active branch and makes it active.
+#' Creates a new branch at the current transcript head. Changes to history,
+#' memory bindings and working context are then local to that branch. Live
+#' environments and external effects remain shared.
 #'
 #' @param session A `ChatSession` object.
 #' @param name Optional human-readable branch name.
@@ -218,12 +254,17 @@ session_set_branch_tree <- function(session, tree) {
 session_fork_branch <- function(session, name = NULL) {
   tree <- session_branch_tree(session)
   parent <- tree$active %||% "main"
-  id <- paste0("branch_", generate_stable_id("branch", Sys.time(), stats::runif(1)))
+  id <- runtime_id("branch_")
   name <- name %||% id
+  heads <- session$get_metadata("console_message_heads", list())
+  heads[[id]] <- heads[[parent]]
+  session$set_metadata("console_message_heads", heads)
   tree$branches[[id]] <- list(
     id = id,
     name = name,
     parent = parent,
+    fork_position = length(session$get_history()),
+    parent_message_id = heads[[parent]],
     created_at = format(Sys.time(), "%Y-%m-%dT%H:%M:%OS3%z"),
     summary = NULL
   )
@@ -234,7 +275,8 @@ session_fork_branch <- function(session, name = NULL) {
 
 #' Check Out an Existing Conversation Branch
 #'
-#' Makes the given branch the session's active branch.
+#' Restores the selected branch's transcript and working context. Rebuilds
+#' retrieval state and the provider cursor from local messages on the next turn.
 #'
 #' @param session A `ChatSession` object.
 #' @param branch_id Id of the branch to activate.

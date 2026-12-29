@@ -107,6 +107,31 @@ test_that("discover_console_model_profiles includes aisdk.yaml profiles", {
   expect_equal(yulab$responses_state_mode, "auto")
 })
 
+test_that("YAML defaults need no per-model entry, including after a gateway switch", {
+  config <- tempfile(fileext = ".yaml")
+  writeLines(c(
+    "default_model: magpie:fixture/team/model-v2.5:fast",
+    "model_providers:",
+    "  magpie:",
+    "    base_url: http://127.0.0.1:3425/v1",
+    "    supports_native_tools: true"
+  ), config)
+  profiles <- function() {
+    aisdk:::discover_console_yaml_profiles(
+      project_config_path = tempfile(), global_config_path = config
+    )
+  }
+
+  profile <- profiles()[[1]]
+  expect_identical(profile$model_id, "magpie:fixture/team/model-v2.5:fast")
+  expect_true(profile$is_default)
+  expect_true(profile$supports_native_tools)
+
+  cat("models:\n  magpie:fixture/previous: {}\n", file = config, append = TRUE)
+  ids <- vapply(profiles(), function(p) p$model_id, character(1))
+  expect_setequal(ids, c("magpie:fixture/previous", profile$model_id))
+})
+
 test_that("apply_console_profile exports provider values into current env", {
   profile <- list(
     values = list(

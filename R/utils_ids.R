@@ -23,3 +23,13 @@ generate_stable_id <- function(type, ..., prefix = NULL) {
     hash
   }
 }
+
+# Runtime identifiers must neither initialize nor advance R's statistical RNG.
+# The counter distinguishes same-tick calls. The PID distinguishes fork workers.
+.runtime_ids <- new.env(parent = emptyenv())
+.runtime_ids$next_id <- 0
+runtime_id <- function(prefix) {
+  .runtime_ids$next_id <- .runtime_ids$next_id + 1
+  key <- list(Sys.getpid(), as.numeric(Sys.time()), .runtime_ids$next_id)
+  paste0(prefix, digest::digest(key, algo = "xxhash64"))
+}

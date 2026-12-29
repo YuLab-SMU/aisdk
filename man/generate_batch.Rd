@@ -9,7 +9,8 @@ generate_batch(prompts, model = NULL, concurrency = 4L, registry = NULL, ...)
 \arguments{
 \item{prompts}{A character vector or list of prompts.}
 
-\item{model}{A model (id or object) used for every prompt.}
+\item{model}{A model (id or object) used for every prompt. Each item starts
+with an independent Responses cursor, including in sequential mode.}
 
 \item{concurrency}{Max worker processes (default 4). Effective on
 Unix/macOS via \code{parallel::mclapply}; Windows and \code{concurrency = 1} run

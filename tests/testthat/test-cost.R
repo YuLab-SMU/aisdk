@@ -124,3 +124,55 @@ test_that("estimate_prompt_cost print method is human-readable", {
   expect_output(print(e), "aisdk cost estimate")
   expect_output(print(e), "estimated cost")
 })
+
+test_that("resolve_model_pricing handles gateway vendor/model slugs, catalog USD entries, and aisdk.yaml pricing", {
+  withr::local_options(aisdk.model_pricing = list())
+
+  # Gateway vendor/model slug resolves against built-in table
+  expect_equal(
+    estimate_cost(list(prompt_tokens = 1e6, completion_tokens = 1e6), "openrouter:openai/gpt-4o-mini"),
+    0.15 + 0.60
+  )
+
+  # Gateway slug resolves against packaged USD catalog (zhipu.json: glm-5.3-flash)
+  glm_pricing <- resolve_model_pricing("magpie:westlakehpc/glm-5.3-flash")
+  expect_false(is.null(glm_pricing))
+  expect_equal(glm_pricing$input, 0.15)
+  expect_equal(glm_pricing$output, 0.5)
+  expect_equal(glm_pricing$cache_read, 0.03)
+  expect_equal(
+    estimate_cost(list(prompt_tokens = 1e6, completion_tokens = 1e6), "magpie:westlakehpc/glm-5.3-flash:fast"),
+    0.15 + 0.5
+  )
+
+  # Non-USD (CNY) catalog entries are not misreported as USD
+  expect_null(resolve_model_pricing("stepfun:step-2-16k"))
+
+  # Local aisdk.yaml models.<id>.pricing overrides built-in/catalog pricing
+  old_wd <- getwd()
+  tmp <- tempfile("aisdk-pricing-cfg-")
+  dir.create(tmp)
+  on.exit({
+    setwd(old_wd)
+    unlink(tmp, recursive = TRUE)
+  }, add = TRUE)
+  setwd(tmp)
+
+  writeLines(c(
+    "models:",
+    "  magpie:westlakehpc/glm-5.3-flash:",
+    "    pricing:",
+    "      input: 0.20",
+    "      output: 0.80",
+    "      cache_read: 0.05"
+  ), "aisdk.yaml")
+
+  cfg_pricing <- resolve_model_pricing("magpie:westlakehpc/glm-5.3-flash")
+  expect_equal(cfg_pricing$input, 0.20)
+  expect_equal(cfg_pricing$output, 0.80)
+  expect_equal(cfg_pricing$cache_read, 0.05)
+
+  # Explicit options(aisdk.model_pricing) still wins over aisdk.yaml
+  set_model_pricing("magpie:westlakehpc/glm-5.3-flash", input = 1.0, output = 2.0)
+  expect_equal(resolve_model_pricing("magpie:westlakehpc/glm-5.3-flash")$input, 1.0)
+})

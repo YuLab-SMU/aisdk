@@ -198,6 +198,7 @@ SSEAggregator <- R6::R6Class(
             if (is.null(usage)) {
                 return(invisible())
             }
+            usage <- openai_usage_with_cache(usage)
             prev <- private$full_usage %||% list()
             merged <- prev
             for (nm in union(names(prev), names(usage))) {
@@ -212,7 +213,7 @@ SSEAggregator <- R6::R6Class(
                 }
             }
             if (!is.null(merged$prompt_tokens) && !is.null(merged$completion_tokens)) {
-                merged$total_tokens <- merged$prompt_tokens + merged$completion_tokens
+                merged$total_tokens <- max(merged$total_tokens %||% 0, usage_total(merged))
             }
             private$full_usage <- merged
         },
@@ -567,18 +568,8 @@ map_anthropic_chunk <- function(event_type, event_data, agg) {
     agg$on_raw_response(event_data)
 
     if (event_type == "message_start") {
-        # Prompt tokens are reported here (input_tokens), not in message_delta;
-        # so are the cache token counts, which make caching observable.
-        usage <- event_data$message$usage
-        if (!is.null(usage$input_tokens)) {
-            start_usage <- list(prompt_tokens = usage$input_tokens)
-            if (!is.null(usage$cache_read_input_tokens)) {
-                start_usage$cache_read_input_tokens <- usage$cache_read_input_tokens
-            }
-            if (!is.null(usage$cache_creation_input_tokens)) {
-                start_usage$cache_creation_input_tokens <- usage$cache_creation_input_tokens
-            }
-            agg$on_usage(start_usage)
+        if (!is.null(event_data$message$usage)) {
+            agg$on_usage(anthropic_usage_with_cache(event_data$message$usage))
         }
     } else if (event_type == "content_block_delta") {
         delta <- event_data$delta
@@ -615,14 +606,7 @@ map_anthropic_chunk <- function(event_type, event_data, agg) {
             agg$on_finish_reason(event_data$delta$stop_reason)
         }
         if (!is.null(event_data$usage)) {
-            # Report only what this event carries; the prompt count from
-            # message_start is preserved by on_usage's field merge. Newer APIs
-            # also echo input_tokens here — forward it when present.
-            delta_usage <- list(completion_tokens = event_data$usage$output_tokens)
-            if (!is.null(event_data$usage$input_tokens)) {
-                delta_usage$prompt_tokens <- event_data$usage$input_tokens
-            }
-            agg$on_usage(delta_usage)
+            agg$on_usage(anthropic_usage_with_cache(event_data$usage))
         }
     } else if (event_type == "message_stop") {
         agg$on_done()

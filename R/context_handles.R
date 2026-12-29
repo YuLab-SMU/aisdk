@@ -215,7 +215,8 @@ list_context_handles <- function(session, state = NULL, persist = TRUE) {
     build_memory_context_handles(session),
     build_transcript_context_handles(state),
     build_retrieval_context_handles(state),
-    build_artifact_context_handles(state)
+    build_artifact_context_handles(state),
+    available_result_handles(session)
   ))
   if (isTRUE(persist)) {
     state$context_handles <- handles

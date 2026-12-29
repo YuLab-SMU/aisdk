@@ -269,6 +269,61 @@ normalize_api_url_candidates <- function(url) {
   urls[nzchar(urls)]
 }
 
+is_single_local_or_private_url <- function(url) {
+  if (!is.character(url) || length(url) == 0L) {
+    return(FALSE)
+  }
+  u <- trimws(url[[1L]])
+  if (!nzchar(u)) {
+    return(FALSE)
+  }
+  parsed <- tryCatch(httr2::url_parse(u), error = function(e) NULL)
+  host <- tolower(trimws(parsed$hostname %||% ""))
+  if (!nzchar(host)) {
+    return(FALSE)
+  }
+  host <- sub("^\\[", "", sub("\\]$", "", host))
+  if (host %in% c("localhost", "::1", "0:0:0:0:0:0:0:1", "0.0.0.0", "::")) {
+    return(TRUE)
+  }
+  # Single-label hostnames (e.g. HPC/cluster nodes like gnode01 or master)
+  if (!grepl(".", host, fixed = TRUE) && !grepl(":", host, fixed = TRUE)) {
+    return(TRUE)
+  }
+  # Intranet suffixes (intentionally excludes .test to preserve test fixtures)
+  if (grepl("\\.(local|internal|lan|localhost)$", host)) {
+    return(TRUE)
+  }
+  # Loopback, RFC1918 private, link-local, and RFC6598 CGNAT IPv4 ranges
+  if (grepl("^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$", host)) {
+    octets <- suppressWarnings(as.integer(strsplit(host, ".", fixed = TRUE)[[1L]]))
+    if (length(octets) == 4L && all(!is.na(octets) & octets >= 0L & octets <= 255L)) {
+      if (octets[1L] == 127L || octets[1L] == 10L) return(TRUE)
+      if (octets[1L] == 192L && octets[2L] == 168L) return(TRUE)
+      if (octets[1L] == 169L && octets[2L] == 254L) return(TRUE)
+      if (octets[1L] == 172L && octets[2L] >= 16L && octets[2L] <= 31L) return(TRUE)
+      if (octets[1L] == 100L && octets[2L] >= 64L && octets[2L] <= 127L) return(TRUE)
+    }
+  }
+  # IPv6 ULA (fc00::/7) and link-local (fe80::/10)
+  if (grepl(":", host, fixed = TRUE) && grepl("^(fc|fd|fe[89ab])", host)) {
+    return(TRUE)
+  }
+  FALSE
+}
+
+is_local_or_private_url <- function(url) {
+  if (!is.character(url) || length(url) == 0L) {
+    return(FALSE)
+  }
+  urls <- trimws(url)
+  urls <- urls[nzchar(urls)]
+  if (length(urls) == 0L) {
+    return(FALSE)
+  }
+  all(vapply(urls, is_single_local_or_private_url, logical(1)))
+}
+
 # Connectivity preflight that no longer short-circuits the request.
 #
 # Historically aisdk returned NULL immediately when `curl::has_internet()`
@@ -278,6 +333,7 @@ normalize_api_url_candidates <- function(url) {
 # https://github.com/jeroen/curl/issues/277). The real HTTP error is always
 # a more useful signal than a generic preflight, so we now:
 #
+#   - skip the public-internet check for loopback/private/intranet endpoints,
 #   - log a one-time message per URL when the preflight looks bad,
 #   - return TRUE/FALSE without aborting so callers proceed with the actual
 #     request and surface the authoritative error (timeout, 5xx, DNS, ...).
@@ -285,7 +341,7 @@ normalize_api_url_candidates <- function(url) {
 # Set `options(aisdk.preflight_mode = "abort")` (or
 # `AISDK_PREFLIGHT_MODE=abort`) to restore the old short-circuit behavior.
 preflight_internet <- function(url) {
-  if (should_skip_internet_check()) {
+  if (should_skip_internet_check() || is_local_or_private_url(url)) {
     return(TRUE)
   }
   ok <- tryCatch(curl::has_internet(), error = function(e) NA)
@@ -551,11 +607,33 @@ is_stream_transport_error <- function(error) {
   )
 }
 
+# Track the process that initialized curl's global keep-alive connection pool.
+# Forked children (e.g. parallel::mclapply in generate_batch) inherit any open
+# TCP socket FDs from the parent; reusing them concurrently across workers
+# interleaves HTTP requests/responses and silently scrambles results.
+.aisdk_http_fork_state <- new.env(parent = emptyenv())
+.aisdk_http_fork_state$owner_pid <- NULL
+
+apply_fork_safe_http_options <- function(req) {
+  pid <- Sys.getpid()
+  owner <- .aisdk_http_fork_state$owner_pid
+  if (is.null(owner)) {
+    .aisdk_http_fork_state$owner_pid <- pid
+    return(req)
+  }
+  if (!identical(owner, pid)) {
+    return(httr2::req_options(req, fresh_connect = TRUE, forbid_reuse = TRUE))
+  }
+  req
+}
+
 stream_perform_connection <- function(req) {
+  req <- apply_fork_safe_http_options(req)
   httr2::req_perform_connection(req)
 }
 
 perform_request <- function(req) {
+  req <- apply_fork_safe_http_options(req)
   httr2::req_perform(req)
 }
 

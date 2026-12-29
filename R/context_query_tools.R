@@ -15,8 +15,11 @@ context_search <- function(session, query, kinds = NULL, limit = 5L) {
   }
   query <- as.character(query %||% "")
   limit <- max(1L, as.integer(limit %||% 5L))
-  state <- session$get_context_state()
-  handles <- list_context_handles(session, state = state, persist = TRUE)
+  handles <- list_context_handles(session)
+  search_context_handles(session, handles, query, kinds, limit)
+}
+
+search_context_handles <- function(session, handles, query, kinds, limit) {
   if (length(handles) == 0) {
     return(list())
   }
@@ -57,7 +60,9 @@ context_search <- function(session, query, kinds = NULL, limit = 5L) {
 #' Get Session Context by Handle
 #'
 #' Resolve a compact context handle to either its summary metadata or a bounded
-#' detailed representation.
+#' detailed representation. A `result:` handle has a lifetime of at most
+#' one hour and is scoped to its session and branch. Up to 32 large results
+#' are retained in memory. File saves omit these temporary values.
 #'
 #' @param session A `ChatSession` or `SharedSession`.
 #' @param handle_id Context handle ID.
@@ -69,6 +74,13 @@ context_get <- function(session, handle_id, detail = c("summary", "full")) {
     rlang::abort("`session` must be a ChatSession or SharedSession.")
   }
   detail <- match.arg(detail)
+  if (!is.character(handle_id) || length(handle_id) != 1L || is.na(handle_id) || !nzchar(handle_id)) {
+    rlang::abort("`handle_id` must be a non-empty string.")
+  }
+  if (startsWith(handle_id, "result:")) {
+    return(result_page(result_store(session), session$get_metadata("console_branch_id", "main"),
+                       handle_id, detail))
+  }
   found <- find_context_handle(session, handle_id)
   if (is.null(found)) {
     rlang::abort(sprintf("Context handle `%s` was not found.", handle_id))
@@ -86,7 +98,11 @@ context_get <- function(session, handle_id, detail = c("summary", "full")) {
     memory = render_context_handle_value(session$get_memory(ref$key), detail = "full"),
     transcript = {
       segment <- (state$transcript_segments %||% list())[[as.integer(ref$index %||% 0L)]]
-      segment$summary %||% ""
+      if (identical(detail, "full")) {
+        segment$detail %||% segment$summary %||% ""
+      } else {
+        segment$summary %||% ""
+      }
     },
     retrieval = {
       hit <- (state$retrieval_cache$ranked_hits %||% list())[[as.integer(ref$index %||% 0L)]]
@@ -145,13 +161,23 @@ normalize_context_tool_kinds <- function(kinds) {
 #' Create Context Query Tools
 #'
 #' Create ordinary `Tool` objects for searching handles, resolving handles,
-#' peeking live R objects, and launching bounded child sessions.
+#' peeking live R objects, and launching bounded child sessions. The
+#' `context_get` tool accepts a zero-based `offset`, `limit` and optional
+#' `columns` for large tool results. Each page is bounded to 4096 characters
+#' or up to 50 table rows. Use the returned `next_offset` to continue.
 #'
 #' @param session Optional `ChatSession` or `SharedSession` captured by the tools.
 #' @return A list of `Tool` objects.
 #' @export
 create_context_query_tools <- function(session = NULL) {
-  list(
+  context_tools_for(session)
+}
+
+# A child owns its scratchpad. Only specifically selected parent handles
+# participate in searches or reads; they never grant a parent write target.
+context_tools_for <- function(session, parent = NULL, shared = list()) {
+  shared_ids <- vapply(shared, function(h) h$id, character(1))
+  tools <- list(
     tool(
       name = "context_search",
       description = paste(
@@ -165,30 +191,15 @@ create_context_query_tools <- function(session = NULL) {
         .required = c("query")
       ),
       execute = function(args) {
-        context_search(
-          session = session,
-          query = args$query %||% "",
-          kinds = normalize_context_tool_kinds(args$kinds %||% NULL),
-          limit = args$limit %||% 5L
+        handles <- deduplicate_context_handles(c(list_context_handles(session), shared))
+        search_context_handles(
+          session, handles, as.character(args$query %||% ""),
+          normalize_context_tool_kinds(args$kinds %||% NULL),
+          max(1L, as.integer(args$limit %||% 5L))
         )
       }
     ),
-    tool(
-      name = "context_get",
-      description = "Resolve a context handle to summary metadata or a bounded detailed view.",
-      parameters = z_object(
-        handle_id = z_string("Context handle ID returned by context_search or listed in the context block"),
-        detail = z_enum(c("summary", "full"), description = "Detail level", default = "summary"),
-        .required = c("handle_id")
-      ),
-      execute = function(args) {
-        context_get(
-          session = session,
-          handle_id = args$handle_id,
-          detail = args$detail %||% "summary"
-        )
-      }
-    ),
+    result_reader(session, parent = parent, shared_ids = shared_ids),
     tool(
       name = "memory_write",
       description = paste(
@@ -227,8 +238,25 @@ create_context_query_tools <- function(session = NULL) {
         .required = c("name")
       ),
       execute = function(args) {
+        source <- session
+        if (!is.null(parent)) {
+          # Do not let the general inspector fall back to the global workspace.
+          name <- args$name
+          if (!is.character(name) || length(name) != 1L || is.na(name) || !nzchar(name) || startsWith(name, ".")) {
+            rlang::abort("Invalid child object name.")
+          }
+          if (!exists(name, envir = session$get_envir(), inherits = FALSE)) {
+            allowed <- any(vapply(shared, function(h) {
+              identical(h$kind, "object") && identical(h$ref$name, name)
+            }, logical(1)))
+            if (!allowed || !exists(name, envir = parent$get_envir(), inherits = FALSE)) {
+              rlang::abort("Object is outside the selected child context.")
+            }
+            source <- parent
+          }
+        }
         object_peek(
-          session = session,
+          session = source,
           name = args$name,
           detail = args$detail %||% "summary"
         )
@@ -243,8 +271,8 @@ create_context_query_tools <- function(session = NULL) {
       parameters = z_object(
         task = z_string("Focused task for the child session"),
         context_handles = z_array(z_string("Context handle IDs to summarize for the child"), nullable = TRUE),
-        max_turns = z_integer("Maximum child generation/tool turns", nullable = TRUE),
-        budget = z_any("Optional budget metadata", nullable = TRUE),
+        max_turns = z_integer("Maximum number of child model turns", nullable = TRUE),
+        budget = z_any("Optional budget metadata, including max_model_calls and max_tool_calls", nullable = TRUE),
         timeout = z_integer("Optional timeout in seconds", nullable = TRUE),
         .required = c("task")
       ),
@@ -260,6 +288,7 @@ create_context_query_tools <- function(session = NULL) {
       }
     )
   )
+  if (is.null(parent)) tools else Filter(function(t) t$name != "sub_session_query", tools)
 }
 
 #' @keywords internal

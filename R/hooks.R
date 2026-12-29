@@ -80,7 +80,7 @@ HookHandler <- R6::R6Class(
       if (!is.null(self$hooks$on_tool_approval)) {
         approved <- self$hooks$on_tool_approval(tool, args)
         if (!isTRUE(approved)) {
-          stop(paste0("Tool execution denied for: ", tool$name))
+          rlang::abort(paste0("Tool execution denied for: ", tool$name), class = "aisdk_tool_denied")
         }
       }
       

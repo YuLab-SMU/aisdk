@@ -44,7 +44,7 @@ new_task_state <- function(goal = NULL,
 
   structure(
     list(
-      run_id = run_id %||% paste0("run_", generate_stable_id("task", Sys.time(), stats::runif(1))),
+      run_id = run_id %||% runtime_id("run_"),
       status = status,
       phase = phase %||% status,
       goal = goal %||% "",
@@ -70,7 +70,7 @@ new_task_state <- function(goal = NULL,
 new_run_trace <- function(run_id = NULL) {
   structure(
     list(
-      run_id = run_id %||% paste0("run_", generate_stable_id("trace", Sys.time(), stats::runif(1))),
+      run_id = run_id %||% runtime_id("run_"),
       events = list()
     ),
     class = "aisdk_run_trace"
@@ -81,10 +81,10 @@ new_run_trace <- function(run_id = NULL) {
 run_trace_add <- function(trace, type, payload = list()) {
   trace <- trace %||% new_run_trace()
   event <- list(
-    event_id = paste0("evt_", generate_stable_id(type, Sys.time(), stats::runif(1))),
+    event_id = runtime_id("evt_"),
     timestamp = format(Sys.time(), "%Y-%m-%dT%H:%M:%OS3%z"),
     type = type,
-    payload = payload %||% list()
+    payload = diagnostic_payload(payload %||% list())
   )
   trace$events[[length(trace$events) + 1L]] <- event
   # Fan every runtime event out to an optional external sink. This is the one
@@ -106,6 +106,9 @@ run_trace_add <- function(trace, type, payload = list()) {
 #' `latency_ms`, and `stream`. The sink is the seam for external observability
 #' (e.g. mapping onto OpenTelemetry GenAI spans) and receives events even for
 #' individual steps of a multi-step run, which the once-per-call hooks do not.
+#' Model and tool content is summarized by size by default. Enable
+#' `options(aisdk.diagnostics.include_content = TRUE)` only when content
+#' previews are appropriate for the configured sink.
 #'
 #' @param sink A function `function(event, run_id)`, or `NULL` to clear.
 #' @return Invisibly, the previously registered sink (or `NULL`).
@@ -216,6 +219,9 @@ agent_runtime_tool_observation <- function(tool_result) {
     id = tool_result$id %||% NULL,
     name = tool_result$name %||% "unknown",
     status = if (isTRUE(tool_result$is_error)) "error" else "ok",
+    execution_status = tool_result$status,
+    started = tool_result$started,
+    observer_error = tool_result$observer_error,
     is_error = isTRUE(tool_result$is_error),
     result = agent_runtime_text(result, width = 800)
   )
@@ -259,29 +265,6 @@ agent_runtime_tool_signature <- function(tool_calls) {
 #' @keywords internal
 agent_runtime_has_tool_calls <- function(result) {
   length(result$tool_calls %||% list()) > 0
-}
-
-#' @keywords internal
-agent_runtime_emit_stream_event <- function(callback,
-                                            type,
-                                            text = NULL,
-                                            done = FALSE,
-                                            step = NULL,
-                                            metadata = list()) {
-  if (!is.function(callback)) {
-    return(invisible(NULL))
-  }
-  event <- c(
-    list(
-      type = type,
-      text = text,
-      done = isTRUE(done),
-      step = step
-    ),
-    metadata %||% list()
-  )
-  callback(event)
-  invisible(event)
 }
 
 #' @keywords internal
@@ -485,7 +468,7 @@ agent_runtime_policy_decide <- function(reason,
   use_llm_policy <- isTRUE(policy_config$use_llm) ||
     isTRUE(getOption("aisdk.agent_runtime.llm_policy", FALSE))
 
-  if (isTRUE(use_llm_policy) && !is.null(model)) {
+  if (isTRUE(use_llm_policy) && !isTRUE(policy_config$bounded) && !is.null(model)) {
     policy_messages <- list(
       list(
         role = "system",
@@ -508,12 +491,16 @@ agent_runtime_policy_decide <- function(reason,
     )
     policy_params <- base_params
     policy_params$tools <- NULL
+    policy_params$conversation <- NULL
+    policy_params$previous_response_id <- NULL
     policy_params$messages <- policy_messages
     policy_result <- tryCatch(
-      model$do_generate(policy_params),
+      auxiliary_model_call(policy_config$scope, model, policy_params, "policy"),
       error = function(e) NULL
     )
-    parsed <- agent_runtime_parse_policy_decision(policy_result$text %||% "")
+    parsed <- if (is.null(provider_terminal_status(policy_result$finish_reason))) {
+      agent_runtime_parse_policy_decision(policy_result$text %||% "")
+    }
     if (!is.null(parsed)) {
       return(parsed)
     }
@@ -568,7 +555,7 @@ agent_runtime_generate_final_answer <- function(model,
                                                 task_state,
                                                 all_tool_results = list(),
                                                 blocked = FALSE,
-                                                reason = "finalize") {
+                                                reason = "finalize", scope = NULL) {
   fallback <- agent_runtime_build_final_answer(
     task_state = task_state,
     all_tool_results = all_tool_results,
@@ -576,11 +563,13 @@ agent_runtime_generate_final_answer <- function(model,
   )
 
   if (is.null(model) || length(all_tool_results %||% list()) == 0) {
-    return(fallback)
+    return(list(text = fallback))
   }
 
   finalizer_params <- base_params %||% list()
   finalizer_params$tools <- NULL
+  finalizer_params$conversation <- NULL
+  finalizer_params$previous_response_id <- NULL
   finalizer_params$messages <- c(
     messages %||% list(),
     list(list(
@@ -601,21 +590,34 @@ agent_runtime_generate_final_answer <- function(model,
     ))
   )
 
-  finalizer_result <- tryCatch(
-    model$do_generate(finalizer_params),
-    error = function(e) NULL
+  answer <- tryCatch(
+    auxiliary_model_call(scope, model, finalizer_params, "finalizer"),
+    error = function(e) e
   )
-  if (is.null(finalizer_result)) {
-    return(fallback)
+  if (inherits(answer, "error") || is.null(answer)) {
+    reason <- if (inherits(answer, "aisdk_context_limit")) {
+      "context_limit"
+    } else if (!is.null(answer) && is_network_error_condition(answer)) "network_error" else "finalizer_error"
+    return(list(text = agent_runtime_build_final_answer(task_state, all_tool_results, blocked = TRUE),
+                status = "blocked", reason = reason))
   }
 
-  finalizer_result <- recover_text_final_answer(finalizer_result)
-  text <- trimws(finalizer_result$text %||% "")
-  if (!nzchar(text)) {
-    return(fallback)
+  answer <- recover_text_final_answer(answer)
+  text <- trimws(answer$text %||% "")
+  status <- provider_terminal_status(answer$finish_reason)
+  if (!is.null(status) && !nzchar(text)) {
+    fallback <- agent_runtime_build_final_answer(task_state, all_tool_results, blocked = TRUE)
   }
+  list(text = if (nzchar(text)) text else fallback, status = status,
+       reason = answer$finish_reason, finish_reason = if (!is.null(status)) answer$finish_reason)
+}
 
-  text
+#' @keywords internal
+terminal_decision <- function(status, reason) {
+  new_agent_decision(
+    switch(status, aborted_safety = "abort_for_safety", waiting_user = "ask_user", "blocked"),
+    reason = reason
+  )
 }
 
 #' @keywords internal
@@ -776,24 +778,29 @@ agent_runtime_deliver_final_text <- function(text,
   invisible(NULL)
 }
 
-# Sum per-step usage across a multi-step run. The runtime overwrote `result`
-# each iteration, so ChatSession$stats saw only the final step's tokens; a
-# 6-step tool run reported ~1/6 of real spend.
-agent_runtime_sum_usage <- function(acc, usage) {
-  if (is.null(usage)) {
-    return(acc)
+#' @keywords internal
+reasoning_exhausted_truncation <- function(result, reason = NULL) {
+  if (is.null(result)) {
+    return(FALSE)
   }
-  acc <- acc %||% list(prompt_tokens = 0, completion_tokens = 0, total_tokens = 0)
-  add <- function(a, b) (a %||% 0) + (b %||% 0)
-  acc$prompt_tokens <- add(acc$prompt_tokens, usage$prompt_tokens)
-  acc$completion_tokens <- add(acc$completion_tokens, usage$completion_tokens)
-  reported_total <- usage$total_tokens %||%
-    ((usage$prompt_tokens %||% 0) + (usage$completion_tokens %||% 0))
-  acc$total_tokens <- add(acc$total_tokens, reported_total)
-  if (!is.null(usage$reasoning_tokens)) {
-    acc$reasoning_tokens <- add(acc$reasoning_tokens, usage$reasoning_tokens)
+  norm_reason <- tolower(reason %||% result$finish_reason %||% "")
+  if (!norm_reason %in% c("length", "max_tokens", "max_output_tokens", "incomplete")) {
+    return(FALSE)
   }
-  acc
+  if (nzchar(trimws(result$text %||% ""))) {
+    return(FALSE)
+  }
+  if (length(result$tool_calls %||% list()) > 0L) {
+    return(FALSE)
+  }
+  reasoning_tokens <- suppressWarnings(as.numeric(
+    result$usage$reasoning_tokens %||%
+      result$usage$completion_tokens_details$reasoning_tokens %||% 0
+  ))
+  has_reasoning_tokens <- length(reasoning_tokens) == 1L && is.finite(reasoning_tokens) && reasoning_tokens > 0
+  has_reasoning_text <- is.character(result$reasoning) && length(result$reasoning) > 0L &&
+    any(nzchar(trimws(result$reasoning)))
+  has_reasoning_tokens || has_reasoning_text
 }
 
 #' @keywords internal
@@ -812,9 +819,16 @@ run_agent_runtime <- function(model,
                               require_post_tool_protocol = FALSE,
                               use_text_tool_fallback = FALSE,
                               initial_messages_len = length(messages),
-                              stream_event_callback = NULL,
-                              policy_config = list()) {
-  run_id <- run_id %||% paste0("run_", generate_stable_id("agent_runtime", Sys.time(), stats::runif(1)))
+                              stream_log = NULL,
+                              policy_config = list(),
+                              dispatch = NULL,
+                              assembled_system = NULL,
+                              discovery = NULL,
+                              default_max_output_tokens = NULL) {
+  # Snapshot before appending any tools. R otherwise evaluates the default
+  # length(messages) lazily at the end of the turn.
+  force(initial_messages_len)
+  run_id <- run_id %||% runtime_id("run_")
   raw_window_size <- max_steps %||% 1L
   window_size <- if (is.numeric(raw_window_size) && length(raw_window_size) == 1L && is.finite(raw_window_size)) {
     max(1L, as.integer(raw_window_size))
@@ -848,9 +862,23 @@ run_agent_runtime <- function(model,
   decision <- new_agent_decision("continue", reason = "start")
 
   all_tool_calls <- list()
-  accumulated_usage <- NULL
+  scope <- new_request_scope(run_id, model, session, base_params,
+                             default_output = default_max_output_tokens)
+  scope$assembled_system <- assembled_system
+  policy_config$scope <- scope
+  if (is.null(session)) {
+    on.exit({
+      if (!is.null(scope$store)) scope$store$entries <- list()
+    }, add = TRUE)
+  }
   all_tool_results <- list()
-  stream_events <- list()
+  limits <- if (inherits(session, "ChildChatSession")) session$limits else NULL
+  # In a bounded child every model call is a counted main turn. Policy
+  # decisions and summaries use the deterministic local implementations.
+  policy_config$bounded <- !is.null(limits)
+  stream_log <- stream_log %||% new.env(parent = emptyenv())
+  stream_log$visible <- FALSE
+  typed <- isTRUE(stream) && is.function(stream_log$emit)
   result <- NULL
   step <- 0L
   window_step <- 0L
@@ -859,83 +887,46 @@ run_agent_runtime <- function(model,
   last_tool_signature <- NULL
   repeated_identical_calls <- 0L
 
-  record_stream_event <- function(type,
-                                  text = NULL,
-                                  done = FALSE,
-                                  metadata = list()) {
-    event <- c(
-      list(
-        type = type,
-        text = text,
-        done = isTRUE(done),
-        step = step
-      ),
-      metadata %||% list()
-    )
-    stream_events[[length(stream_events) + 1L]] <<- event
-    agent_runtime_emit_stream_event(
-      stream_event_callback,
-      type = type,
-      text = text,
-      done = done,
-      step = step,
-      metadata = metadata
-    )
-    invisible(event)
+  record_stream_event <- function(...) {
+    if (typed) stream_log$emit(...)
   }
 
-  finalize_result <- function(final_text, reason = "finalize", blocked = FALSE) {
-    if (is.null(result)) {
-      result <<- GenerateResult$new()
+  dispatch <- dispatch %||% new_tool_dispatch()
+  dispatch$limits <- limits
+  dispatch$scope <- scope
+  dispatch$run_id <- run_id
+  dispatch$emit <- function(type, tool, attempt) {
+    if (identical(type, "tool_start") && interactive()) {
+      if (isTRUE(stream) && !is.null(renderer)) {
+        renderer$render_tool_start(tool$name, tool$arguments)
+      } else {
+        print_tool_execution(tool$name, tool$arguments)
+      }
     }
-    result$text <<- final_text %||% ""
-    result$tool_calls <<- NULL
-    result$finish_reason <<- if (isTRUE(blocked)) "blocked" else "stop"
-    task_state <<- task_state_set_status(
-      task_state,
-      status = if (isTRUE(blocked)) "blocked" else "completed",
-      phase = if (isTRUE(blocked)) "blocked" else "completed",
-      blocker = if (isTRUE(blocked)) reason else NULL
-    )
-    task_state$can_finalize <<- TRUE
-    trace <<- run_trace_add(trace, "finalizer_output", list(
-      reason = reason,
-      blocked = isTRUE(blocked),
-      text = agent_runtime_text(final_text, width = 1000)
+    record_stream_event(type, metadata = list(
+      tool_call_id = tool$id, name = tool$name, attempt = attempt,
+      status = tool$status %||% "running", reason = tool$reason %||% type,
+      started = tool$started %||% TRUE, is_error = tool$is_error %||% FALSE
     ))
-    if (isTRUE(stream) && is.function(stream_event_callback)) {
-      record_stream_event(
-        "final_text",
-        text = final_text,
-        metadata = list(reason = reason, blocked = isTRUE(blocked))
-      )
-      record_stream_event("done", done = TRUE)
-    } else {
-      agent_runtime_deliver_final_text(
-        final_text,
-        stream = stream,
-        callback = callback,
-        renderer = renderer
-      )
-    }
   }
-
-  final_text_from_state <- function(blocked = FALSE, reason = "finalize") {
-    finalizer_messages <- utils::head(messages %||% list(), initial_messages_len)
-    agent_runtime_generate_final_answer(
-      model = model,
-      messages = finalizer_messages,
-      base_params = base_params,
-      task_state = task_state,
-      all_tool_results = all_tool_results,
-      blocked = blocked,
-      reason = reason
-    )
-  }
-
-  tryCatch(
+  provider_status <- NULL
+  summarize <- TRUE
+  failure <- tryCatch(
     {
       repeat {
+        if (!is.null(limits)) {
+          limit <- if (proc.time()[["elapsed"]] >= limits$deadline) {
+            "timeout"
+          } else if (step >= limits$max_turns) {
+            "max_turns"
+          } else if (length(scope$records) >= limits$max_model_calls) {
+            "max_model_calls"
+          }
+          if (!is.null(limit)) {
+            decision <- new_agent_decision("blocked", reason = limit)
+            break
+          }
+        }
         if (window_step >= window_size) {
           budget <- list(
             total_steps = step,
@@ -964,24 +955,7 @@ run_agent_runtime <- function(model,
             execution_windows <- execution_windows + 1L
             window_step <- 0L
             task_state <- task_state_set_status(task_state, "continuing", phase = "execution_window")
-          } else if (identical(decision$decision, "finalize")) {
-            finalize_result(
-              final_text_from_state(reason = decision$reason),
-              reason = decision$reason
-            )
-            break
-          } else if (identical(decision$decision, "ask_user")) {
-            final_text <- decision$needs_user_question %||% "I need your input before I can safely continue."
-            finalize_result(final_text, reason = decision$reason)
-            task_state <- task_state_set_status(task_state, "waiting_user", phase = "waiting_user")
-            result$finish_reason <- "waiting_user"
-            break
           } else {
-            finalize_result(
-              final_text_from_state(blocked = TRUE, reason = decision$reason),
-              reason = decision$reason,
-              blocked = TRUE
-            )
             break
           }
         }
@@ -1004,22 +978,27 @@ run_agent_runtime <- function(model,
             boundary = "total_budget",
             decision = decision
           ))
-          blocked <- identical(decision$decision, "blocked")
-          finalize_result(
-            final_text_from_state(blocked = blocked, reason = decision$reason),
-            reason = decision$reason,
-            blocked = blocked
-          )
+          if (identical(decision$decision, "continue")) {
+            decision <- new_agent_decision("blocked", reason = reason)
+          }
           break
         }
 
+        params <- prepare_model_request(scope, model, c(list(messages = messages), base_params),
+                                        "main", initial_messages_len)
         step <- step + 1L
+        stream_log$step <- step
+        if (!is.null(limits)) limits$turns <- step
         window_step <- window_step + 1L
         task_state$budget$total_steps <- step
         task_state$budget$execution_windows <- execution_windows
         task_state <- task_state_set_status(task_state, if (step == 1L) "running" else "continuing", phase = "model_call")
 
-        params <- c(list(messages = messages), base_params)
+        if (!is.null(limits) && is.finite(limits$deadline)) {
+          remaining <- max(0.001, limits$deadline - proc.time()[["elapsed"]])
+          params$timeout_seconds <- min(params$timeout_seconds %||% Inf, remaining)
+          params$total_timeout_seconds <- min(params$total_timeout_seconds %||% Inf, remaining)
+        }
         filter_protocol_output <- isTRUE(stream) &&
           isTRUE(require_post_tool_protocol) &&
           isTRUE(awaiting_post_tool_protocol)
@@ -1038,9 +1017,9 @@ run_agent_runtime <- function(model,
         ))
         model_call_started_at <- Sys.time()
         if (isTRUE(stream)) {
-          step_stream_chunks <- character()
-          step_stream_has_visible_text <- FALSE
-          thinking_markup_filter <- if (is.function(stream_event_callback)) {
+          stream_log$chunks <- character()
+          stream_log$has_text <- FALSE
+          thinking_markup_filter <- if (typed) {
             new_agent_runtime_thinking_markup_filter()
           } else {
             NULL
@@ -1048,13 +1027,14 @@ run_agent_runtime <- function(model,
           if (interactive() && !is.null(renderer)) {
             renderer$start_thinking()
           }
-          result <- model$do_stream(params, function(chunk, done) {
+          result <- record_model_call(scope, model, params, "main", function(chunk, done) {
+            if (nzchar(chunk %||% "")) stream_log$visible <- TRUE
             display_chunk <- chunk
             if (!is.null(protocol_markup_filter)) {
               display_chunk <- protocol_markup_filter$process(chunk, done)
             }
 
-            if (is.function(stream_event_callback)) {
+            if (typed) {
               split_chunk <- thinking_markup_filter$process(display_chunk, done = done)
               if (nzchar(split_chunk$thinking %||% "")) {
                 record_stream_event(
@@ -1065,10 +1045,10 @@ run_agent_runtime <- function(model,
               }
               if (nzchar(split_chunk$visible %||% "")) {
                 visible_has_content <- nzchar(trimws(split_chunk$visible))
-                if (isTRUE(visible_has_content) || isTRUE(step_stream_has_visible_text)) {
-                  step_stream_chunks <<- c(step_stream_chunks, split_chunk$visible)
+                if (isTRUE(visible_has_content) || isTRUE(stream_log$has_text)) {
+                  stream_log$chunks <- c(stream_log$chunks, split_chunk$visible)
                   if (isTRUE(visible_has_content)) {
-                    step_stream_has_visible_text <<- TRUE
+                    stream_log$has_text <- TRUE
                   }
                   record_stream_event(
                     "text_delta",
@@ -1080,33 +1060,34 @@ run_agent_runtime <- function(model,
               if (interactive() && !is.null(renderer)) {
                 renderer$stop_thinking()
               }
-            } else if (interactive() && !is.null(renderer)) {
-              if (!is.null(callback)) {
-                renderer$stop_thinking()
-              } else {
-                renderer$process_chunk(display_chunk, done)
+            } else {
+              if (nzchar(display_chunk %||% "")) {
+                stream_log$chunks <- c(stream_log$chunks, display_chunk)
+              }
+              if (interactive() && !is.null(renderer)) {
+                if (!is.null(callback)) {
+                  renderer$stop_thinking()
+                } else {
+                  renderer$process_chunk(display_chunk, done)
+                }
               }
             }
-            if (!is.function(stream_event_callback) && !is.null(callback)) {
+            if (!typed && !is.null(callback)) {
               callback(display_chunk, done)
             }
           })
-          if (is.function(stream_event_callback) &&
+          if (typed &&
               !nzchar(result$text %||% "") &&
-              length(step_stream_chunks) > 0) {
-            result$text <- paste(step_stream_chunks, collapse = "")
+              length(stream_log$chunks) > 0) {
+            result$text <- paste(stream_log$chunks, collapse = "")
           }
         } else {
-          result <- model$do_generate(params)
+          result <- record_model_call(scope, model, params, "main")
         }
 
         model_call_latency_ms <- as.numeric(
           difftime(Sys.time(), model_call_started_at, units = "secs")
         ) * 1000
-
-        # Accumulate this step's tokens before any `next` skips ahead; the
-        # aggregate is written onto the final result below.
-        accumulated_usage <- agent_runtime_sum_usage(accumulated_usage, result$usage)
 
         result <- recover_text_tool_calls(result)
         result <- recover_text_final_answer(result)
@@ -1114,7 +1095,7 @@ run_agent_runtime <- function(model,
         # GenAI exporter needs (model, provider, usage, response_id, latency) —
         # all already in scope here, so no tracer threading through providers.
         trace <- run_trace_add(trace, "model_response", list(
-          step = step,
+          step = step, call_id = scope$requests[[length(scope$requests)]]$call_id,
           model = model$model_id %||% NULL,
           provider = model$provider %||% NULL,
           stream = isTRUE(stream),
@@ -1126,9 +1107,19 @@ run_agent_runtime <- function(model,
           tool_call_count = length(result$tool_calls %||% list())
         ))
 
+        if (!is.null(limits) && proc.time()[["elapsed"]] >= limits$deadline) {
+          decision <- new_agent_decision("blocked", reason = "timeout")
+          break
+        }
+        provider_status <- provider_terminal_status(result$finish_reason)
+        if (!is.null(provider_status)) {
+          summarize <- FALSE
+          decision <- terminal_decision(provider_status, result$finish_reason)
+          break
+        }
         if (text_tool_protocol_missing(result, awaiting_post_tool_protocol)) {
           if (isTRUE(stream) &&
-              is.function(stream_event_callback) &&
+              typed &&
               nzchar(result$text %||% "")) {
             record_stream_event(
               "intermediate_text",
@@ -1151,7 +1142,7 @@ run_agent_runtime <- function(model,
 
         if (agent_runtime_has_tool_calls(result) && length(tools %||% list()) > 0) {
           if (isTRUE(stream) &&
-              is.function(stream_event_callback) &&
+              typed &&
               nzchar(result$text %||% "")) {
             record_stream_event(
               "intermediate_text",
@@ -1172,55 +1163,44 @@ run_agent_runtime <- function(model,
           }
 
           if (repeated_identical_calls >= repeated_call_limit) {
-            decision <- agent_runtime_policy_decide(
-              reason = "repeated_identical_tool_calls",
-              task_state = task_state,
-              trace = trace,
-              model = model,
-              messages = messages,
-              base_params = base_params,
-              all_tool_results = all_tool_results,
-              budget = list(total_steps = step, max_total_steps = max_total_steps),
-              policy_config = policy_config
-            )
-            task_state <- task_state_set_decision(task_state, decision)
-            trace <- run_trace_add(trace, "policy_decision", list(
-              boundary = "repeated_tool_call",
-              decision = decision
-            ))
-            finalize_result(
-              final_text_from_state(blocked = TRUE, reason = decision$reason),
-              reason = decision$reason,
-              blocked = TRUE
-            )
-            break
+            dispatch$stop_reason <- "repeated_identical_tool_calls"
           }
 
           tool_envir <- if (!is.null(session)) session$get_envir() else NULL
-          if (interactive()) {
-            for (tc in result$tool_calls) {
-              if (isTRUE(stream) && !is.null(renderer)) {
-                renderer$render_tool_start(tc$name, tc$arguments)
-              } else {
-                print_tool_execution(tc$name, tc$arguments)
-              }
+          if (!is.null(discovery)) {
+            dispatch$deferred <- vapply(discovery$deferred, function(t) t$name, "")
+          }
+          tool_results <- with_parent_run(scope, dispatch_tool_calls(
+            result$tool_calls, tools, hooks, envir = tool_envir, state = dispatch
+          ))
+          if (length(discovery$pending)) {
+            added <- activate_catalog_tools(discovery)
+            tools <- c(tools, added)
+            if (isTRUE(use_text_tool_fallback)) {
+              # Only update this run's system message on the transport copy.
+              messages[[1L]]$content <- paste(messages[[1L]]$content,
+                "Additional available tools:", format_tools_for_text_fallback(added), sep = "\n\n")
+            } else {
+              base_params$tools <- tools
             }
           }
-
-          tool_results <- tryCatch(
-            execute_tool_calls(result$tool_calls, tools, hooks, envir = tool_envir),
-            error = function(e) {
-              lapply(result$tool_calls, function(tc) {
-                list(
-                  id = tc$id,
-                  name = tc$name,
-                  result = paste0("Error executing tool: ", conditionMessage(e)),
-                  raw_result = NULL,
-                  is_error = TRUE
-                )
-              })
+          tool_results <- budget_tool_results(scope, tool_results, tools)
+          if (!is.null(scope$store) && is.null(find_tool(tools, "context_get")) &&
+              !inherits(session, "ChildChatSession")) {
+            reader <- result_reader(store = scope$store, branch = scope$branch)
+            tools <- c(tools, list(reader))
+            if (isTRUE(use_text_tool_fallback)) {
+              if (length(messages) >= 1L && identical(messages[[1L]]$role, "system")) {
+                messages[[1L]]$content <- paste(messages[[1L]]$content,
+                  "Additional available tools:", format_tools_for_text_fallback(list(reader)), sep = "\n\n")
+              } else {
+                messages <- c(list(list(role = "system", content = build_text_tool_system_prompt(list(reader)))), messages)
+                initial_messages_len <- initial_messages_len + 1L
+              }
+            } else {
+              base_params$tools <- tools
             }
-          )
+          }
           all_tool_results <- c(all_tool_results, tool_results)
           task_state <- task_state_add_tool_results(task_state, tool_results)
           trace <- run_trace_add(trace, "tool_results", list(
@@ -1228,7 +1208,9 @@ run_agent_runtime <- function(model,
             results = lapply(tool_results, agent_runtime_tool_observation)
           ))
 
-          if (agent_runtime_tool_results_have_error(tool_results)) {
+          if (!is.null(dispatch$stop_reason)) {
+            decision <- new_agent_decision("blocked", reason = dispatch$stop_reason)
+          } else if (agent_runtime_tool_results_have_error(tool_results)) {
             decision <- agent_runtime_policy_decide(
               reason = "tool_result_errors",
               task_state = task_state,
@@ -1245,27 +1227,8 @@ run_agent_runtime <- function(model,
               boundary = "tool_result_errors",
               decision = decision
             ))
-            if (identical(decision$decision, "ask_user")) {
-              finalize_result(
-                decision$needs_user_question %||% agent_runtime_build_final_answer(task_state, all_tool_results),
-                reason = decision$reason
-              )
-              task_state <- task_state_set_status(task_state, "waiting_user", phase = "waiting_user")
-              result$finish_reason <- "waiting_user"
-              break
-            } else if (identical(decision$decision, "blocked") ||
-                       identical(decision$decision, "abort_for_safety")) {
-              finalize_result(
-                final_text_from_state(blocked = TRUE, reason = decision$reason),
-                reason = decision$reason,
-                blocked = TRUE
-              )
-              if (identical(decision$decision, "abort_for_safety")) {
-                task_state <- task_state_set_status(task_state, "aborted_safety", phase = "aborted_safety")
-                result$finish_reason <- "aborted_safety"
-              }
-              break
-            }
+          } else {
+            decision <- new_agent_decision("continue", reason = "tool_results")
           }
 
           if (interactive()) {
@@ -1292,12 +1255,16 @@ run_agent_runtime <- function(model,
             messages = messages,
             model = model,
             result = result,
-            tool_results = tool_results,
+            tool_results = lapply(tool_results, function(tr) {
+              tr$result <- tr$model_result %||% tr$result
+              tr
+            }),
             require_post_tool_protocol = require_post_tool_protocol,
             use_text_tool_fallback = use_text_tool_fallback
           )
           messages <- appended$messages
           awaiting_post_tool_protocol <- appended$awaiting_post_tool_protocol
+          if (!identical(decision$decision, "continue")) break
 
           if (interactive() && isTRUE(stream) && !is.null(renderer)) {
             renderer$reset_for_new_step()
@@ -1324,10 +1291,6 @@ run_agent_runtime <- function(model,
               boundary = empty_reason,
               decision = decision
             ))
-            finalize_result(
-              final_text_from_state(reason = decision$reason),
-              reason = decision$reason
-            )
             break
           }
 
@@ -1374,70 +1337,107 @@ run_agent_runtime <- function(model,
             next
           }
 
-          blocked <- identical(decision$decision, "blocked")
-          finalize_result(
-            final_text_from_state(blocked = blocked, reason = decision$reason),
-            reason = decision$reason,
-            blocked = blocked
-          )
           break
         }
 
-        task_state <- task_state_set_status(task_state, "completed", phase = "completed")
-        task_state$can_finalize <- TRUE
         decision <- new_agent_decision("finalize", reason = "completed")
-        task_state <- task_state_set_decision(task_state, decision)
-        if (isTRUE(stream) && is.function(stream_event_callback)) {
-          final_already_streamed <- length(step_stream_chunks) > 0 &&
-            identical(paste(step_stream_chunks, collapse = ""), result$text %||% "")
-          record_stream_event(
-            "final_text",
-            text = result$text %||% "",
-            metadata = list(
-              reason = "completed",
-              blocked = FALSE,
-              already_streamed = isTRUE(final_already_streamed)
-            )
-          )
-          record_stream_event("done", done = TRUE)
-        }
+        summarize <- FALSE
         break
       }
+      NULL
     },
-    error = function(e) {
-      if (is_network_error_condition(e)) {
-        handle_network_error(e, rethrow = FALSE)
-        decision <<- new_agent_decision("blocked", reason = "network_error")
-        task_state <<- task_state_set_decision(task_state, decision)
-        task_state <<- task_state_set_status(
-          task_state,
-          "blocked",
-          phase = "blocked",
-          blocker = conditionMessage(e)
-        )
-        result <<- agent_runtime_make_blocked_result(
-          message = "",
-          reason = conditionMessage(e),
-          run_id = run_id
-        )
-        trace <<- run_trace_add(trace, "network_error", list(message = conditionMessage(e)))
-      } else {
-        stop(e)
-      }
-    }
+    error = function(e) e,
+    interrupt = function(e) e
   )
 
-  if (is.null(result)) {
-    result <- GenerateResult$new(text = "", finish_reason = "error")
-    task_state <- task_state_set_status(task_state, "error", phase = "error", blocker = "runtime_returned_no_result")
-    decision <- new_agent_decision("blocked", reason = "runtime_returned_no_result")
+  # All exits pass through one decision. Never replay a request that already
+  # started a tool, delivered a stream fragment, or hit a policy boundary.
+  retryable <- FALSE
+  blocker <- NULL
+  if (inherits(failure, c("aisdk_context_limit", "aisdk_child_limit"))) {
+    blocker <- conditionMessage(failure)
+    decision <- new_agent_decision("blocked", reason = failure$reason %||% "context_limit")
+    result <- agent_runtime_make_blocked_result("", blocker, run_id)
+    summarize <- FALSE
+  } else if (!is.null(failure)) {
+    if (!is_network_error_condition(failure)) {
+      if (inherits(failure, "interrupt")) stream_log$cancelled <- TRUE
+      if (length(dispatch$records)) attr(failure, "tool_attempts") <- dispatch$records
+      if (length(scope$records)) attr(failure, "usage_records") <- unname(scope$records)
+      if (dispatch$started > 0L || stream_log$visible) attr(failure, "aisdk_no_replay") <- TRUE
+      # Preserve condition attributes, including the ledger on interrupts.
+      stop(failure)
+    }
+    handle_network_error(failure, rethrow = FALSE)
+    retryable <- dispatch$started == 0L && !stream_log$visible
+    blocker <- conditionMessage(failure)
+    decision <- new_agent_decision("blocked", reason = "network_error")
+    result <- agent_runtime_make_blocked_result(
+      paste(stream_log$chunks %||% character(), collapse = ""), blocker, run_id
+    )
+    trace <- run_trace_add(trace, "network_error", list(message = blocker))
+    summarize <- FALSE
+  }
+
+  status <- provider_status %||% switch(
+    decision$decision, finalize = "completed", ask_user = "waiting_user",
+    abort_for_safety = "aborted_safety", "blocked"
+  )
+  blocked <- status != "completed"
+  if (summarize) {
+    stream_log$chunks <- character()
+    if (is.null(result)) result <- GenerateResult$new()
     task_state <- task_state_set_decision(task_state, decision)
+    summary <- if (status == "waiting_user") {
+      list(text = decision$needs_user_question %||% "I need your input before I can safely continue.")
+    } else {
+      agent_runtime_generate_final_answer(
+        model = if (blocked || !is.null(limits)) NULL else model,
+        messages = utils::head(messages, initial_messages_len),
+        base_params = base_params, task_state = task_state,
+        all_tool_results = all_tool_results, blocked = blocked, reason = decision$reason, scope = scope
+      )
+    }
+    if (!is.null(summary$status)) {
+      status <- summary$status
+      blocked <- TRUE
+      decision <- terminal_decision(status, summary$reason)
+    }
+    final_text <- summary$text
+    result$text <- final_text
+    result$tool_calls <- NULL
+    result$finish_reason <- summary$finish_reason %||% (if (blocked) status else "stop")
+    trace <- run_trace_add(trace, "finalizer_output", list(
+      reason = decision$reason, blocked = blocked, text = agent_runtime_text(final_text, width = 1000)
+    ))
+    if (!typed) agent_runtime_deliver_final_text(final_text, stream, callback, renderer)
+  }
+  truncation_cause <- NULL
+  if (blocked && identical(status, "blocked") && is.null(blocker) &&
+      reasoning_exhausted_truncation(result, decision$reason)) {
+    truncation_cause <- "reasoning_exhausted_max_tokens"
+    blocker <- paste(
+      "Output token limit reached during reasoning before any visible answer was produced.",
+      "Increase `max_tokens` (or lower `reasoning_effort`)."
+    )
+  }
+  task_state <- task_state_set_decision(task_state, decision)
+  task_state <- task_state_set_status(
+    task_state, status, blocker = if (blocked) blocker %||% decision$reason else NULL
+  )
+  task_state$can_finalize <- !blocked
+  task_state$details$stop_reason <- decision$reason
+  task_state$details$retryable <- retryable
+  task_state$details$partial_output <- blocked && (stream_log$visible || nzchar(result$text %||% ""))
+  if (!is.null(truncation_cause)) {
+    task_state$details$truncation_cause <- truncation_cause
   }
 
   result$steps <- step
   result$all_tool_calls <- all_tool_calls
   result$all_tool_results <- all_tool_results
-  result$stream_events <- stream_events
+  result$stream_events <- stream_log$events %||% list()
+  result$tool_attempts <- dispatch$records
   result$messages_added <- build_messages_added(
     messages = messages,
     initial_len = initial_messages_len,
@@ -1446,14 +1446,20 @@ run_agent_runtime <- function(model,
     preserve_reasoning_content = isTRUE(model$capabilities$preserve_reasoning_content)
   )
 
-  # Report tokens summed across every step, not just the last model call.
-  if (!is.null(accumulated_usage)) {
-    result$usage <- accumulated_usage
+  result <- attach_call_accounting(result, scope$records)
+  task_state$budget$model_calls <- length(scope$records)
+  task_state$budget$requests <- scope$requests
+  if (!is.null(discovery)) {
+    task_state$budget$discovery <- list(before_tokens = discovery$before,
+                                       first_tokens = discovery$after,
+                                       searches = discovery$searches)
   }
-
   task_state$budget$total_steps <- step
   task_state$budget$execution_windows <- execution_windows
   task_state$budget$tool_calls <- length(all_tool_calls)
+  task_state$budget$tool_calls_started <- dispatch$started
+  task_state$budget$tool_calls_succeeded <- sum(vapply(dispatch$records, function(x) x$status == "succeeded", TRUE))
+  task_state$budget$tool_calls_denied <- sum(vapply(dispatch$records, function(x) x$status == "denied", TRUE))
   task_state$last_tool_results <- run_state_tool_results_tail(all_tool_results)
   task_state$updated_at <- format(Sys.time(), "%Y-%m-%dT%H:%M:%OS3%z")
 

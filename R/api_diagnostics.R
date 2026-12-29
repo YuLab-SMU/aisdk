@@ -92,10 +92,13 @@ check_api <- function(model = NULL, url = NULL, registry = NULL) {
 
     # 1. System Internet Connectivity
     print_h2("1. System Internet Connectivity")
+    is_local_target <- is_local_or_private_url(target_url)
     has_net <- curl::has_internet()
     results$has_internet <- has_net
     if (has_net) {
         print_success("Internet connection is available.")
+    } else if (is_local_target) {
+        print_info("Target URL is local/private; public internet connectivity is not required.")
     } else {
         print_danger("No internet connection detected (curl::has_internet() failed).")
     }
@@ -133,7 +136,7 @@ check_api <- function(model = NULL, url = NULL, registry = NULL) {
     print_text(paste0("Sending test request to ", target_url, " (timeout: 5s)..."))
     start_time <- Sys.time()
     resp <- tryCatch(
-        httr2::req_perform(req),
+        perform_request(req),
         error = function(e) {
             print_danger("Connection failed.")
             print_bullets(c("x" = conditionMessage(e)))

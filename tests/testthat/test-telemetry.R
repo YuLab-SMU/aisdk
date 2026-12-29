@@ -30,6 +30,7 @@ test_that("Telemetry hooks work", {
 })
 
 test_that("Telemetry stores structured tool outcomes in memory", {
+  withr::local_options(aisdk.diagnostics.include_content = TRUE)
   tel <- create_telemetry(trace_id = "memory-trace", emit = FALSE)
   hooks <- tel$as_hooks()
 

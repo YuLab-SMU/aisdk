@@ -15,6 +15,8 @@ A list of message payloads.
 }
 \description{
 Filters an event list down to user-visible transcript entries and returns
-their message payloads.
+their message payloads. For a branched session, \code{\link[=session_read_events]{session_read_events()}}
+records the active head so only its ancestors are shown. A plain event list
+without branch metadata keeps the legacy unfiltered behavior.
 }
 \keyword{internal}

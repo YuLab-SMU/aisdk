@@ -15,6 +15,8 @@ session_fork_branch(session, name = NULL)
 The new branch id (character scalar).
 }
 \description{
-Creates a new branch off the active branch and makes it active.
+Creates a new branch at the current transcript head. Changes to history,
+memory bindings and working context are then local to that branch. Live
+environments and external effects remain shared.
 }
 \keyword{internal}

@@ -23,9 +23,13 @@ create_chat_session(
 
 \item{hooks}{Optional HookHandler object.}
 
-\item{max_steps}{Maximum tool execution steps. Default 10.}
+\item{max_steps}{Steps per execution window. Default 10.}
 
-\item{metadata}{Optional session metadata (list).}
+\item{metadata}{Optional session metadata (list). Set \code{save_memory} to
+TRUE or a character vector of keys to include memory in file saves.
+By default an output hook's revision becomes the next turn's history.
+Set \code{display_only_revisions = TRUE} to keep the original model text
+in history and return the revision only for display.}
 
 \item{agent}{Optional Agent object to initialize from.}
 }

@@ -68,12 +68,19 @@ create_custom_provider <- function(
         responses_state_mode = responses_state_mode
     )
 
-    # Inject capabilities
-    # Currently, the only configurable capability in this factory is `is_reasoning_model`.
+    # Inject capabilities.
+    # Only set `is_reasoning_model` when explicitly requested (TRUE, or an
+    # explicit FALSE override), leaving it unset by default so model-catalog
+    # enrichment and model-name detection are not clobbered while preserving
+    # `max_tokens` compatibility for non-OpenAI gateways.
     capabilities <- list(
-        is_reasoning_model = isTRUE(use_max_completion_tokens),
         native_tool_calling = isTRUE(supports_native_tools)
     )
+    if (isTRUE(use_max_completion_tokens)) {
+        capabilities$is_reasoning_model <- TRUE
+    } else if (!missing(use_max_completion_tokens) && isFALSE(use_max_completion_tokens)) {
+        capabilities$is_reasoning_model <- FALSE
+    }
 
     # Dynamically generate the Provider wrapper class
     CustomProvider <- R6::R6Class(

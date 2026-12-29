@@ -160,6 +160,13 @@ test_that("aisdk.yaml supports top-level model_provider and model", {
   expect_equal(opts$call_options$reasoning_effort, "xhigh")
 })
 
+test_that("empty YAML provider mappings leave the registry unchanged", {
+  registry <- aisdk::ProviderRegistry$new()
+  config <- yaml::yaml.load("model_providers:\n  magpie: {}\n")
+  aisdk:::register_configured_model_providers(registry, config)
+  expect_false("magpie" %in% registry$list_providers())
+})
+
 test_that("project aisdk.yaml overrides global config values", {
   project_cfg <- tempfile(fileext = ".yaml")
   global_cfg <- tempfile(fileext = ".yaml")

@@ -17,13 +17,14 @@ generate_text_fallback(prompt, models, ..., on_fallback = NULL)
 before each fallover, e.g. to log it.}
 }
 \value{
-The first successful \code{GenerateResult}. Errors with class
-\code{aisdk_all_models_failed} if every model fails.
+The first terminal \code{GenerateResult}, including a blocked result
+when there is no safe fallback left. Raises \code{aisdk_all_models_failed}
+if all models throw provider errors.
 }
 \description{
-Try \code{generate_text()} with each model in turn, falling over to the next when
-a model fails with a provider/API or network error (rate limit, outage,
-auth, server, timeout) — the resilience pattern used by production agent
-harnesses. A non-API error (e.g. a bug in a tool) is raised immediately, not
-masked by a fallback.
+Try \code{generate_text()} with successive models on provider or transport
+failures, including retryable blocked network results. Permanent HTTP
+errors and guardrail errors are raised immediately. No automatic replay
+occurs after a tool has started or partial output has been delivered.
+Truncation, refusal and cancellation also stop fallback.
 }

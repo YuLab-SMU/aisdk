@@ -35,6 +35,8 @@ Invisibly, the event record (a list).
 \description{
 Serializes one event as a JSON line and appends it to the session's event
 log. Events carry a type, the active branch id, a visibility flag, and an
-arbitrary JSON-serializable payload.
+arbitrary JSON-serializable payload. Visible transcript entries preserve
+their content. By default diagnostics replace content fields with sizes.
+Set \code{options(aisdk.diagnostics.include_content = TRUE)} to keep details.
 }
 \keyword{internal}

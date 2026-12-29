@@ -68,7 +68,7 @@ update_provider_models <- function(provider) {
     req <- httr2::request(endpoint) |>
         httr2::req_headers(Authorization = paste("Bearer", api_key))
 
-    resp <- httr2::req_perform(req)
+    resp <- perform_request(req)
     data <- httr2::resp_body_json(resp)
 
     if (is.null(data$data)) {

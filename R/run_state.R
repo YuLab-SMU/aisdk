@@ -106,6 +106,8 @@ run_state_tool_results_tail <- function(tool_results, n = 5L) {
     list(
       id = tr$id %||% NULL,
       name = tr$name %||% "unknown",
+      status = tr$status,
+      started = tr$started,
       is_error = isTRUE(tr$is_error) || tool_result_indicates_error(tr$result %||% NULL, tr$raw_result %||% tr$result %||% NULL),
       result = compact_text_preview(result_text, width = 500)
     )
@@ -130,7 +132,11 @@ run_state_failure_summary <- function(result = NULL, error = NULL) {
 
 #' @keywords internal
 is_network_error_condition <- function(e) {
-  msg <- conditionMessage(e)
+  if (inherits(e, c("interrupt", "aisdk_stream_partial_error"))) return(FALSE)
+  if (inherits(e, c("aisdk_api_network_error", "aisdk_api_timeout_error",
+                    "aisdk_stream_start_error"))) return(TRUE)
+  if (inherits(e, "aisdk_api_error") && !is.null(e$status)) return(FALSE)
+  msg <- conditionMessage(e) %||% ""
   any(vapply(c(
     "cannot open the connection",
     "Failed to perform HTTP request",
@@ -145,6 +151,20 @@ is_network_error_condition <- function(e) {
 }
 
 #' @keywords internal
+# Keep the provider's finish_reason intact. These outcomes are terminal even
+# with nonempty text (or a partially generated tool call).
+provider_terminal_status <- function(reason) {
+  reason <- tolower(reason %||% "")
+  if (reason %in% c("length", "max_tokens", "max_output_tokens", "incomplete",
+                    "model_context_window_exceeded", "blocked")) return("blocked")
+  if (reason %in% c("safety", "content_filter", "refusal", "aborted_safety",
+                    "prohibited_content", "recitation")) return("aborted_safety")
+  if (reason %in% c("cancelled", "canceled", "aborted")) return("cancelled")
+  if (reason %in% c("failed", "error", "malformed_function_call")) return("error")
+  if (identical(reason, "waiting_user")) return("waiting_user")
+  NULL
+}
+
 run_state_from_result <- function(result = NULL,
                                   step = NULL,
                                   max_steps = NULL,
@@ -167,14 +187,7 @@ run_state_from_result <- function(result = NULL,
   }
 
   finish_reason <- result$finish_reason %||% ""
-  status <- switch(
-    finish_reason,
-    waiting_user = "waiting_user",
-    blocked = "blocked",
-    aborted_safety = "aborted_safety",
-    error = "error",
-    default_status
-  )
+  status <- provider_terminal_status(finish_reason) %||% default_status
   new_run_state(
     status = status,
     stop_reason = finish_reason %||% default_status,

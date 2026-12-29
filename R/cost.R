@@ -35,11 +35,51 @@ normalize_pricing_model_id <- function(model_id) {
   sub("^[a-z0-9_.-]+:", "", id)
 }
 
+#' @keywords internal
+# Generate ordered lookup keys for gateway-routed ids such as
+# "magpie:westlakehpc/glm-5.3-flash:fast" -> c("westlakehpc/glm-5.3-flash:fast",
+# "westlakehpc/glm-5.3-flash", "glm-5.3-flash:fast", "glm-5.3-flash").
+pricing_lookup_candidates <- function(model_id) {
+  id <- normalize_pricing_model_id(model_id)
+  if (!nzchar(id)) {
+    return(character())
+  }
+  unique(tolower(gateway_model_id_candidates(id)))
+}
+
+#' @keywords internal
+lookup_catalog_model_pricing <- function(model_id) {
+  if (!is.character(model_id) || length(model_id) == 0L) {
+    return(NULL)
+  }
+  raw <- trimws(model_id[[1L]] %||% "")
+  if (!nzchar(raw)) {
+    return(NULL)
+  }
+  sep_pos <- regexpr(":", raw, fixed = TRUE)[[1L]]
+  info <- NULL
+  if (sep_pos > 1L) {
+    provider <- substr(raw, 1L, sep_pos - 1L)
+    provider_model <- substr(raw, sep_pos + 1L, nchar(raw))
+    info <- tryCatch(resolve_known_model_info(provider, provider_model), error = function(e) NULL)
+  }
+  if (is.null(info)) {
+    info <- tryCatch(resolve_known_model_info(NULL, raw), error = function(e) NULL)
+  }
+  if (is.null(info) || is.null(info$pricing)) {
+    return(NULL)
+  }
+  normalize_pricing_entry(info$pricing, require_usd = TRUE)
+}
+
 #' Resolve the pricing entry for a model
 #'
 #' Looks up the user override table (`options(aisdk.model_pricing)`) first,
-#' then the built-in table, matching an exact id or the longest key that is a
-#' prefix of the id (so "claude-sonnet-4-5" matches "claude-sonnet").
+#' then local `aisdk.yaml` model pricing, then the built-in table, and finally
+#' USD entries in the packaged model catalog, matching an exact id or the
+#' longest key that is a prefix of the id (so "claude-sonnet-4-5" matches
+#' "claude-sonnet", and gateway slugs like "openrouter:openai/gpt-4o" resolve
+#' via their model slug).
 #'
 #' @param model_id A model id, optionally "provider:model".
 #' @return A pricing list (`input`, `output`, optional `cache_read`/`cache_write`)
@@ -47,28 +87,33 @@ normalize_pricing_model_id <- function(model_id) {
 #' @keywords internal
 #' @export
 resolve_model_pricing <- function(model_id) {
-  id <- normalize_pricing_model_id(model_id)
-  if (!nzchar(id)) {
+  candidates <- pricing_lookup_candidates(model_id)
+  if (length(candidates) == 0L) {
     return(NULL)
   }
   lookup <- function(table) {
-    if (!is.list(table) || length(table) == 0) {
+    if (!is.list(table) || length(table) == 0L) {
       return(NULL)
     }
     # Normalize keys the same way as the query (strip any provider prefix) so a
     # user entry like "openai:gpt-4o" matches a normalized "gpt-4o" query.
     keys <- vapply(names(table), normalize_pricing_model_id, character(1), USE.NAMES = FALSE)
-    if (id %in% keys) {
-      return(table[[which(keys == id)[[1]]]])
-    }
-    prefix_keys <- keys[vapply(keys, function(k) nzchar(k) && startsWith(id, k), logical(1))]
-    if (length(prefix_keys) > 0) {
-      best <- prefix_keys[[which.max(nchar(prefix_keys))]]
-      return(table[[which(keys == best)[[1]]]])
+    for (cand in candidates) {
+      if (cand %in% keys) {
+        return(table[[which(keys == cand)[[1L]]]])
+      }
+      prefix_keys <- keys[vapply(keys, function(k) nzchar(k) && startsWith(cand, k), logical(1))]
+      if (length(prefix_keys) > 0L) {
+        best <- prefix_keys[[which.max(nchar(prefix_keys))]]
+        return(table[[which(keys == best)[[1L]]]])
+      }
     }
     NULL
   }
-  lookup(getOption("aisdk.model_pricing")) %||% lookup(aisdk_builtin_model_pricing())
+  lookup(getOption("aisdk.model_pricing")) %||%
+    tryCatch(model_config_pricing(model_id), error = function(e) NULL) %||%
+    lookup(aisdk_builtin_model_pricing()) %||%
+    lookup_catalog_model_pricing(model_id)
 }
 
 #' Register or override pricing for a model

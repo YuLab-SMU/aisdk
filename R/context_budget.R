@@ -144,23 +144,125 @@ context_message_content_text <- function(content) {
 
 #' @keywords internal
 estimate_prompt_tokens <- function(messages = list(), system = NULL) {
-  messages <- messages %||% list()
-
-  message_chars <- 0
-  if (!is.null(system) && nzchar(system)) {
-    message_chars <- message_chars + context_text_char_count(system)
-  }
-
-  for (msg in messages) {
-    if (!is.list(msg)) {
-      next
+  # Count serialized block content (including tool_use and media) and the
+  # separate tool-call fields used by OpenAI-compatible message formats.
+  tokens <- if (nzchar(system %||% "")) 12 + context_tokens(system) else 0
+  for (msg in messages %||% list()) {
+    if (!is.list(msg)) next
+    tokens <- tokens + 8 + context_tokens(msg$content)
+    if (is.list(msg$content)) {
+      # A remote image URL can be short while its visual input is expensive.
+      media <- vapply(msg$content, function(block) {
+        is.list(block) && (block$type %||% "") %in% c("input_image", "image_url", "image", "input_file")
+      }, logical(1))
+      tokens <- tokens + 1024 * sum(media)
     }
-    message_chars <- message_chars + context_text_char_count(msg$content %||% "")
-    message_chars <- message_chars + context_text_char_count(msg$reasoning %||% "")
+    extra <- msg[setdiff(names(msg), c("role", "content"))]
+    if (length(extra)) tokens <- tokens + context_tokens(extra)
   }
+  ceiling(tokens)
+}
 
-  message_overhead <- length(messages) * 8 + if (!is.null(system) && nzchar(system)) 12 else 0
-  ceiling(message_chars / 4) + message_overhead
+# Precomputed per-byte token weights for structure-aware rough estimation.
+# Plain ASCII letters/spaces stay at 0.25 tokens/byte (~4 chars/token);
+# digits (~0.42), ASCII code/JSON punctuation & newlines (~0.50, matching
+# ~2 chars/token on dense JSON/code), and UTF-8 multibyte bytes (~0.34,
+# ~1.02 tokens per 3-byte CJK character) prevent the ~12-15% underestimation
+# observed on mixed CJK + code/JSON workloads.
+.aisdk_byte_token_weights <- local({
+  w <- rep(0.50, 256L)
+  # Plain ASCII space + letters -> 0.25 tokens/byte
+  w[32L + 1L] <- 0.25
+  w[(65L:90L) + 1L] <- 0.25
+  w[(97L:122L) + 1L] <- 0.25
+  # Digits 0-9 -> 0.42 tokens/byte
+  w[(48L:57L) + 1L] <- 0.42
+  # UTF-8 multibyte bytes (0x80..0xFF) -> 0.34 tokens/byte (~1.02 / 3-byte Han char)
+  w[(128L:255L) + 1L] <- 0.34
+  w
+})
+
+.aisdk_token_calibration <- new.env(parent = emptyenv())
+
+#' @keywords internal
+get_token_calibration_factor <- function(session = NULL, model_id = NULL) {
+  factor <- NULL
+  if (!is.null(session) && inherits(session, "ChatSession")) {
+    cal <- tryCatch(session$get_metadata("token_calibration", default = NULL), error = function(e) NULL)
+    if (is.list(cal) && is.numeric(cal$factor) && length(cal$factor) == 1L && is.finite(cal$factor)) {
+      if (is.null(model_id) || !nzchar(model_id %||% "") ||
+          is.null(cal$model_id) || identical(cal$model_id, model_id)) {
+        factor <- cal$factor
+      }
+    }
+  }
+  if (is.null(factor) && is.character(model_id) && length(model_id) == 1L && nzchar(model_id)) {
+    cached <- .aisdk_token_calibration[[model_id]]
+    if (is.numeric(cached) && length(cached) == 1L && is.finite(cached)) {
+      factor <- cached
+    }
+  }
+  if (is.null(factor) || !is.finite(factor)) {
+    return(1.0)
+  }
+  max(1.0, min(1.60, as.numeric(factor)))
+}
+
+#' @keywords internal
+update_token_calibration_factor <- function(session = NULL,
+                                            model_id = NULL,
+                                            raw_estimated = NULL,
+                                            actual_input = NULL) {
+  if (!is.numeric(raw_estimated) || length(raw_estimated) != 1L || !is.finite(raw_estimated) || raw_estimated < 100 ||
+      !is.numeric(actual_input) || length(actual_input) != 1L || !is.finite(actual_input) || actual_input < 100) {
+    return(invisible(NULL))
+  }
+  observed <- max(0.85, min(1.80, as.numeric(actual_input) / as.numeric(raw_estimated)))
+  prev <- NULL
+  samples <- 0L
+  if (!is.null(session) && inherits(session, "ChatSession")) {
+    cal <- tryCatch(session$get_metadata("token_calibration", default = NULL), error = function(e) NULL)
+    if (is.list(cal) && is.numeric(cal$factor) && length(cal$factor) == 1L && is.finite(cal$factor) &&
+        (is.null(model_id) || identical(cal$model_id, model_id))) {
+      prev <- cal$factor
+      samples <- as.integer(cal$samples %||% 0L)
+    }
+  } else if (is.character(model_id) && length(model_id) == 1L && nzchar(model_id)) {
+    cached <- .aisdk_token_calibration[[model_id]]
+    if (is.numeric(cached) && length(cached) == 1L && is.finite(cached)) {
+      prev <- cached
+    }
+  }
+  updated <- if (is.null(prev)) observed else 0.7 * prev + 0.3 * observed
+  updated <- max(0.90, min(1.60, updated))
+  if (!is.null(session) && inherits(session, "ChatSession")) {
+    tryCatch(
+      session$set_metadata("token_calibration", list(
+        factor = updated,
+        model_id = model_id %||% NULL,
+        samples = samples + 1L
+      )),
+      error = function(e) NULL
+    )
+  }
+  if (is.character(model_id) && length(model_id) == 1L && nzchar(model_id)) {
+    .aisdk_token_calibration[[model_id]] <- updated
+  }
+  invisible(updated)
+}
+
+# A structure-aware rough estimate, not a provider tokenizer. Charges code/JSON
+# punctuation, digits, and UTF-8 multibyte bytes separately from plain prose.
+context_tokens <- function(value) {
+  if (!length(value)) return(0)
+  if (!is.character(value)) value <- safe_to_json(value)
+  value <- value[!is.na(value)]
+  if (!length(value)) return(0)
+  text <- enc2utf8(paste(value, collapse = "\n"))
+  if (!nzchar(text)) return(0)
+  raw_bytes <- charToRaw(text)
+  if (!length(raw_bytes)) return(0)
+  sum(.aisdk_byte_token_weights[as.integer(raw_bytes) + 1L])
 }
 
 #' @keywords internal
@@ -178,22 +280,47 @@ estimate_session_context_tokens <- function(session) {
 
 #' @keywords internal
 infer_session_context_window <- function(provider, model_id) {
-  model_id <- tolower(model_id %||% "")
+  candidates <- tolower(gateway_model_id_candidates(model_id %||% ""))
+  slug <- if (length(candidates) > 0L) candidates[[length(candidates)]] else ""
+  if (!nzchar(slug)) {
+    return(NA_integer_)
+  }
 
-  if (provider == "openai" && grepl("^(gpt-4o|gpt-4\\.1|gpt-5)", model_id)) {
+  if (grepl("^(gpt-4o|gpt-4\\.1|gpt-5)", slug)) {
     return(128000L)
   }
-  if (provider == "anthropic" && grepl("^claude", model_id)) {
+  if (grepl("^(o1|o3|o4)($|-)", slug)) {
     return(200000L)
   }
-  if (provider == "gemini" && grepl("^gemini", model_id)) {
+  if (grepl("^claude", slug)) {
+    return(200000L)
+  }
+  if (grepl("^gemini", slug)) {
     return(1048576L)
   }
-  if (provider == "deepseek" && grepl("^deepseek-v4", model_id)) {
+  if (grepl("^deepseek-v4", slug)) {
     return(1000000L)
   }
-  if (provider == "deepseek" && grepl("^deepseek", model_id)) {
+  if (grepl("^deepseek", slug)) {
     return(64000L)
+  }
+  if (grepl("^glm-(4|5)", slug)) {
+    return(128000L)
+  }
+  if (grepl("^(qwen2\\.5|qwen3|qwq)", slug)) {
+    return(128000L)
+  }
+  if (grepl("^kimi", slug)) {
+    return(128000L)
+  }
+  if (grepl("^moonshot-v1-8k", slug)) {
+    return(8000L)
+  }
+  if (grepl("^moonshot-v1-32k", slug)) {
+    return(32000L)
+  }
+  if (grepl("^moonshot", slug)) {
+    return(128000L)
   }
 
   NA_integer_
@@ -273,15 +400,193 @@ is_tool_result_message <- function(msg) {
 }
 
 #' @keywords internal
-# Move a compaction trim boundary earlier so the kept window never begins with
-# a tool-result message whose assistant tool_use turn was compacted away
-# (which providers reject). Returns the adjusted count of compacted messages.
+message_tool_result_ids <- function(msg) {
+  if (!is.list(msg)) return(character())
+  role <- msg$role %||% ""
+  if (identical(role, "tool")) {
+    id <- msg$tool_call_id %||% ""
+    if (is.character(id) && length(id) == 1L && nzchar(id)) return(id)
+    return(character())
+  }
+  if (identical(role, "user") && is.list(msg$content)) {
+    ids <- vapply(msg$content, function(block) {
+      if (is.list(block) && identical(block$type %||% "", "tool_result")) {
+        as.character(block$tool_use_id %||% "")
+      } else {
+        ""
+      }
+    }, character(1))
+    return(unique(ids[nzchar(ids)]))
+  }
+  character()
+}
+
+#' @keywords internal
+message_tool_use_ids <- function(msg) {
+  if (!is.list(msg) || !identical(msg$role %||% "", "assistant")) {
+    return(character())
+  }
+  ids <- character()
+  if (is.list(msg$tool_calls) && length(msg$tool_calls) > 0L) {
+    tc_ids <- vapply(msg$tool_calls, function(tc) {
+      if (is.list(tc)) as.character(tc$id %||% "") else ""
+    }, character(1))
+    ids <- c(ids, tc_ids[nzchar(tc_ids)])
+  }
+  if (is.list(msg$content) && length(msg$content) > 0L) {
+    blk_ids <- vapply(msg$content, function(block) {
+      if (is.list(block) && identical(block$type %||% "", "tool_use")) {
+        as.character(block$id %||% "")
+      } else {
+        ""
+      }
+    }, character(1))
+    ids <- c(ids, blk_ids[nzchar(blk_ids)])
+  }
+  unique(ids)
+}
+
+#' @keywords internal
+# Move a compaction trim boundary earlier so the kept window never orphans a
+# tool-result message whose assistant tool_use turn was compacted away — both
+# at the boundary and across multi-message tool chains (matching provider API
+# invariants). Returns the adjusted count of compacted messages.
 adjust_compacted_count_for_tool_pairs <- function(messages, compacted_count) {
-  while (compacted_count > 0 &&
+  n <- length(messages)
+  compacted_count <- max(0L, min(as.integer(compacted_count %||% 0L), n))
+  if (compacted_count <= 0L || compacted_count >= n) {
+    return(compacted_count)
+  }
+
+  # Step 1: Never start the kept tail with a tool-result message (even when
+  # synthetic fixtures omit tool_call_id).
+  while (compacted_count > 0L &&
+         is_tool_result_message(messages[[compacted_count + 1L]])) {
+    compacted_count <- compacted_count - 1L
+  }
+  if (compacted_count <= 0L) {
+    return(0L)
+  }
+
+  # Step 2: Check ID closure across the ENTIRE kept range so multi-message tool
+  # exchanges never leave an orphaned tool_result referencing a compacted tool_use.
+  kept_indices <- seq.int(compacted_count + 1L, n)
+  result_ids <- unique(unlist(lapply(messages[kept_indices], message_tool_result_ids), use.names = FALSE))
+  if (length(result_ids) == 0L) {
+    return(compacted_count)
+  }
+  use_ids <- unique(unlist(lapply(messages[kept_indices], message_tool_use_ids), use.names = FALSE))
+  needed <- setdiff(result_ids, use_ids)
+  if (length(needed) == 0L) {
+    return(compacted_count)
+  }
+
+  i <- compacted_count
+  while (i >= 1L && length(needed) > 0L) {
+    msg_uses <- message_tool_use_ids(messages[[i]])
+    if (any(msg_uses %in% needed)) {
+      compacted_count <- i - 1L
+      needed <- setdiff(needed, msg_uses)
+      # Newly included messages between i and previous boundary could carry
+      # additional tool_results; pull their dependencies in too.
+      msg_res <- message_tool_result_ids(messages[[i]])
+      if (length(msg_res) > 0L) {
+        use_ids <- unique(c(use_ids, msg_uses))
+        needed <- unique(c(needed, setdiff(msg_res, use_ids)))
+      }
+    }
+    i <- i - 1L
+  }
+
+  # Re-verify leading message is not a tool_result after pulling earlier turns.
+  while (compacted_count > 0L &&
          is_tool_result_message(messages[[compacted_count + 1L]])) {
     compacted_count <- compacted_count - 1L
   }
   compacted_count
+}
+
+#' @keywords internal
+compute_effective_input_budget <- function(metrics) {
+  window <- metrics$context_window %||% NA_real_
+  if (is.null(window) || is.na(window) || !is.finite(window) || window <= 0) {
+    return(Inf)
+  }
+  max_out <- metrics$max_output %||% NA_real_
+  output_reserve <- if (!is.null(max_out) && !is.na(max_out) && is.finite(max_out) &&
+                        max_out > 0 && max_out < window * 0.5) {
+    max_out
+  } else {
+    min(4096, ceiling(window * 0.2))
+  }
+  margin <- min(1024, ceiling(window * 0.05))
+  max(100, window - output_reserve - margin)
+}
+
+#' @keywords internal
+# Dual-threshold compaction cut calculation: triggers on EITHER message-count
+# overflow (length > recent_n) OR token pressure (red regime / >= 80% input
+# budget), then walks backwards from the latest message keeping up to
+# min(recent_n messages, 55% effective input tokens) while preserving clean
+# turn boundaries and full tool_use/tool_result invariants.
+calculate_compaction_cut <- function(messages,
+                                     metrics = NULL,
+                                     recent_n = Inf,
+                                     calibration = 1.0) {
+  n <- length(messages %||% list())
+  if (n <= 1L) {
+    return(0L)
+  }
+  effective_input <- compute_effective_input_budget(metrics)
+  used_tokens <- metrics$used_tokens %||% NA_real_
+  regime <- metrics$regime %||% "unknown"
+
+  count_exceeded <- is.finite(recent_n) && n > recent_n
+  token_exceeded <- is.finite(effective_input) && (
+    identical(regime, "red") ||
+      (!is.na(used_tokens) && is.finite(used_tokens) && used_tokens >= effective_input * 0.80)
+  )
+  if (!count_exceeded && !token_exceeded) {
+    return(0L)
+  }
+
+  keep_msg_cap <- if (is.finite(recent_n)) max(1L, as.integer(recent_n)) else n
+  keep_token_budget <- if (is.finite(effective_input)) {
+    max(256, floor(effective_input * 0.55))
+  } else {
+    Inf
+  }
+
+  cal <- max(1.0, as.numeric(calibration %||% 1.0))
+  kept_tokens <- 0
+  keep_start <- n
+  for (i in seq.int(n, 1L)) {
+    msg_tok <- ceiling(estimate_prompt_tokens(list(messages[[i]])) * cal)
+    kept_count <- n - i + 1L
+    if (kept_count > keep_msg_cap) {
+      break
+    }
+    if (kept_count > 1L && is.finite(keep_token_budget) && (kept_tokens + msg_tok > keep_token_budget)) {
+      break
+    }
+    kept_tokens <- kept_tokens + msg_tok
+    keep_start <- i
+  }
+
+  cut <- keep_start - 1L
+  # Prefer starting the kept tail on a clean user turn rather than a standalone
+  # assistant reply whose user prompt was compacted away.
+  while (cut > 0L && cut < n - 1L) {
+    first_kept <- messages[[cut + 1L]]
+    if (identical(first_kept$role %||% "", "assistant") &&
+        length(message_tool_use_ids(first_kept)) == 0L) {
+      cut <- cut + 1L
+    } else {
+      break
+    }
+  }
+
+  adjust_compacted_count_for_tool_pairs(messages, cut)
 }
 
 #' @keywords internal
@@ -309,6 +614,8 @@ normalize_context_state <- function(state = NULL) {
     retrieval_cache = list(),
     event_log = list(),
     compacted_message_count = 0L,
+    compaction_failures = 0L,
+    compaction_source = NULL,
     last_compaction_at = NULL
   )
 
@@ -341,6 +648,7 @@ normalize_context_state <- function(state = NULL) {
   normalized$version <- as.integer(normalized$version %||% 1L)
   normalized$rolling_summary <- as.character(normalized$rolling_summary %||% "")
   normalized$compacted_message_count <- as.integer(normalized$compacted_message_count %||% 0L)
+  normalized$compaction_failures <- as.integer(normalized$compaction_failures %||% 0L)
   if (!is.null(normalized$occupancy$ratio) &&
       !is.na(normalized$occupancy$ratio) &&
       is.finite(normalized$occupancy$ratio)) {
@@ -403,7 +711,15 @@ create_context_state <- function(metrics = NULL,
 #' @keywords internal
 #' @export
 trim_context_preview <- function(text, max_chars = 160L) {
-  text <- gsub("\\s+", " ", trimws(text %||% ""))
+  if (is.null(text) || !length(text)) {
+    return("")
+  }
+  text <- as.character(text)
+  text <- text[!is.na(text)]
+  if (!length(text)) {
+    return("")
+  }
+  text <- gsub("\\s+", " ", trimws(paste(text, collapse = " ")))
   if (!nzchar(text)) {
     return("")
   }
@@ -789,57 +1105,312 @@ context_symbol_inspection_hint <- function(object_name, object = NULL, kind = NU
   }
 }
 
+.aisdk_compaction_guard <- new.env(parent = emptyenv())
+.aisdk_compaction_guard$active <- FALSE
+
 #' @keywords internal
+sanitize_message_for_compaction <- function(message, max_preview_chars = 600L) {
+  role <- message$role %||% "unknown"
+  content <- message$content %||% ""
+  if (is.list(content)) {
+    pieces <- vapply(content, function(block) {
+      if (!is.list(block)) return(as.character(block %||% ""))
+      btype <- block$type %||% ""
+      if (btype %in% c("image", "input_image", "image_url")) return("[image]")
+      if (btype %in% c("document", "input_file")) return("[document]")
+      if (btype %in% c("text", "input_text")) return(as.character(block$text %||% ""))
+      if (identical(btype, "tool_result")) {
+        inner <- sanitize_message_for_compaction(list(role = "tool", content = block$content), max_preview_chars)
+        return(paste0("[tool_result] ", inner))
+      }
+      if (identical(btype, "tool_use")) {
+        return(sprintf("[tool_use:%s]", block$name %||% "tool"))
+      }
+      ""
+    }, character(1))
+    text <- paste(pieces[nzchar(pieces)], collapse = " ")
+  } else {
+    text <- context_message_content_text(content)
+  }
+  if (!nzchar(trimws(text)) && !is.null(message$tool_calls) && length(message$tool_calls) > 0L) {
+    names <- vapply(message$tool_calls, function(tc) tc$name %||% "tool", character(1))
+    text <- paste0("Called tools: ", paste(names, collapse = ", "))
+  }
+  trim_context_preview(text, max_chars = max_preview_chars)
+}
+
+#' @keywords internal
+extract_compaction_summary_body <- function(text) {
+  raw <- trimws(as.character(text %||% ""))
+  if (!nzchar(raw)) {
+    return("")
+  }
+  # Strip optional <analysis>...</analysis> scratchpad and extract <summary>...</summary>
+  # when the compaction model follows the structured prompt tags.
+  if (grepl("<summary>", raw, ignore.case = TRUE)) {
+    extracted <- sub("(?is).*<summary>\\s*(.*?)\\s*</summary>.*", "\\1", raw, perl = TRUE)
+    if (!identical(extracted, raw) && nzchar(trimws(extracted))) {
+      return(trimws(extracted))
+    }
+  }
+  cleaned <- gsub("(?is)<analysis>.*?</analysis>", "", raw, perl = TRUE)
+  trimws(cleaned)
+}
+
 #' @keywords internal
 # Recall-first LLM summary of a compacted span: an opt-in upgrade over the
-# deterministic head/tail truncation below. Returns NULL on any failure so the
-# caller falls back. Enabled by setting a model on
-# options(aisdk.compaction_model = ...).
-llm_compaction_summary <- function(messages, model, max_preview_chars = 500L) {
+# deterministic compaction below. Supports O(delta) incremental folding when
+# `previous_summary` is provided, strips media blocks, enforces a recursion
+# guard and bounded output tokens, and attaches compaction usage_records for
+# parent-turn cost accounting. Returns NULL on failure so callers fall back.
+llm_compaction_summary <- function(messages,
+                                   model,
+                                   max_preview_chars = 600L,
+                                   previous_summary = NULL,
+                                   total_compacted = length(messages)) {
+  if (isTRUE(.aisdk_compaction_guard$active)) {
+    return(NULL)
+  }
+  .aisdk_compaction_guard$active <- TRUE
+  on.exit(.aisdk_compaction_guard$active <- FALSE, add = TRUE)
+
   transcript <- paste(
     vapply(messages, function(m) {
-      sprintf("[%s] %s", m$role %||% "?", message_preview_text(m, max_chars = max_preview_chars))
+      sprintf("[%s] %s", m$role %||% "?", sanitize_message_for_compaction(m, max_preview_chars = max_preview_chars))
     }, character(1)),
     collapse = "\n"
   )
-  prompt <- paste0(
-    "Summarize the conversation span below into a compact, high-fidelity note ",
-    "that a future agent can continue from with minimal loss. PRESERVE: ",
-    "architectural and design decisions, unresolved bugs / open questions, key ",
-    "facts and constraints, and approaches already tried. DISCARD: redundant ",
-    "tool output, restated context, and pleasantries. Be terse.\n\n",
-    "--- conversation span ---\n", transcript
+
+  has_prev <- is.character(previous_summary) && length(previous_summary) == 1L && nzchar(trimws(previous_summary))
+  prev_body <- if (has_prev) {
+    sub("^Compacted [0-9]+ earlier message\\(s\\):?\\s*\n?", "", trimws(previous_summary))
+  } else {
+    ""
+  }
+
+  no_tools_preamble <- paste(
+    "CRITICAL: Respond with plain text ONLY. Do NOT call any tools.",
+    "Wrap your final concise note inside <summary>...</summary> tags (optional brief <analysis> before it will be stripped).",
+    sep = "\n"
   )
-  result <- generate_text(
-    model = model,
-    prompt = prompt,
-    system = "You compress an agent's conversation history, maximizing recall of load-bearing details over brevity.",
-    temperature = 0.2,
-    max_steps = 1L
+
+  sections_spec <- paste(
+    "Preserve exact details across these concise sections:",
+    "1. Goals & Hard Constraints (exact codenames, rules, numeric limits, reporting requirements)",
+    "2. Key Decisions & Parameters (chosen methods, exact numbers/thresholds, rejected alternatives)",
+    "3. Files, Objects & Context Handles (exact filenames, R objects, handle_ids like result:...)",
+    "4. Errors, Unresolved Bugs & Open Questions (exact bug IDs, affected lanes/components)",
+    "5. Current Progress & Next Step",
+    sep = "\n"
   )
-  summary <- trimws(result$text %||% "")
+
+  prompt <- if (has_prev && nzchar(prev_body)) {
+    paste(
+      no_tools_preamble,
+      "",
+      "Update the EXISTING SUMMARY below by folding in the NEWLY EVICTED MESSAGES.",
+      "Preserve ALL still-valid codenames, rules, decisions, numeric thresholds, bug IDs, and handle IDs from the existing summary verbatim unless explicitly superseded. Discard redundant filler and repetitive logs.",
+      "",
+      sections_spec,
+      "",
+      "--- EXISTING SUMMARY ---",
+      prev_body,
+      "",
+      "--- NEWLY EVICTED MESSAGES ---",
+      transcript,
+      sep = "\n"
+    )
+  } else {
+    paste(
+      no_tools_preamble,
+      "",
+      "Summarize the conversation span below into a compact, high-fidelity note that a future agent can continue from with zero loss of load-bearing details. Discard repetitive logs, filler, and pleasantries.",
+      "",
+      sections_spec,
+      "",
+      "--- CONVERSATION SPAN ---",
+      transcript,
+      sep = "\n"
+    )
+  }
+
+  max_tok <- getOption("aisdk.compaction_max_tokens", 1024L)
+  if (!is.numeric(max_tok) || length(max_tok) != 1L || !is.finite(max_tok) || max_tok < 128) {
+    max_tok <- 1024L
+  }
+  max_tok <- as.integer(max_tok)
+
+  run_once <- function(tok_limit) {
+    generate_text(
+      model = model,
+      prompt = prompt,
+      system = "You compress an agent's conversation history, maximizing recall of load-bearing constraints, IDs, parameters, and decisions over verbosity.",
+      temperature = 0.2,
+      max_tokens = tok_limit,
+      tools = NULL,
+      max_steps = 1L
+    )
+  }
+
+  result <- run_once(max_tok)
+  records <- result$usage_records %||% list()
+  summary <- extract_compaction_summary_body(result$text %||% "")
+
+  # If a reasoning model exhausted max_tokens before emitting visible text,
+  # retry once with a larger output budget so compaction still succeeds.
+  if (!nzchar(summary) &&
+      identical(result$task_state$details$truncation_cause %||% NULL, "reasoning_exhausted_max_tokens") &&
+      max_tok < 2048L) {
+    retry_res <- run_once(2048L)
+    records <- c(records, retry_res$usage_records %||% list())
+    summary <- extract_compaction_summary_body(retry_res$text %||% "")
+  }
+
   if (!nzchar(summary)) {
     return(NULL)
   }
-  paste0("Compacted ", length(messages), " earlier message(s):\n", summary)
+
+  tagged_records <- lapply(records, function(rec) {
+    if (is.list(rec)) rec$purpose <- "compaction"
+    rec
+  })
+  out <- paste0("Compacted ", as.integer(total_compacted), " earlier message(s):\n", summary)
+  attr(out, "usage_records") <- tagged_records
+  attr(out, "compaction_source") <- "llm"
+  out
+}
+
+#' @keywords internal
+# Extract boilerplate-filtered, salience-scored lines from a message span so
+# deterministic compaction preserves middle-span decisions, constraints, bug
+# IDs, numeric thresholds, handle IDs, and user intent at near-zero latency.
+extract_salient_span_lines <- function(messages,
+                                       max_lines = 18L,
+                                       max_chars_per_line = 220L) {
+  messages <- messages %||% list()
+  n_msgs <- length(messages)
+  if (n_msgs == 0L) {
+    return(character())
+  }
+
+  raw_entries <- list()
+  for (idx in seq_len(n_msgs)) {
+    msg <- messages[[idx]]
+    role <- msg$role %||% "unknown"
+    text <- sanitize_message_for_compaction(msg, max_preview_chars = 4000L)
+    if (!nzchar(trimws(text))) next
+    # Preserve original newlines from message content when available
+    orig <- if (is.character(msg$content)) paste(msg$content[!is.na(msg$content)], collapse = "\n") else context_message_content_text(msg$content %||% "")
+    if (!nzchar(trimws(orig))) orig <- text
+    lines <- trimws(unlist(strsplit(orig, "\n", fixed = TRUE), use.names = FALSE))
+    lines <- lines[nzchar(lines) & !grepl("^```", lines)]
+    if (length(lines) == 0L) next
+    # Inspect up to the first 12 lines per message for speed on huge logs
+    lines <- utils::head(lines, 12L)
+    for (li in seq_along(lines)) {
+      ln <- lines[[li]]
+      skel <- gsub("[0-9]+(\\.[0-9]+)?", "#", tolower(ln))
+      skel <- gsub("\\s+", " ", trimws(skel))
+      raw_entries[[length(raw_entries) + 1L]] <- list(
+        msg_idx = idx,
+        line_idx = li,
+        role = role,
+        line = trim_context_preview(ln, max_chars = max_chars_per_line),
+        skeleton = skel
+      )
+    }
+  }
+
+  if (length(raw_entries) == 0L) {
+    return(character())
+  }
+
+  # Count normalized line skeletons across the span to penalize repetitive
+  # boilerplate (e.g., repeated QC headers, heartbeats, or code templates).
+  skeletons <- vapply(raw_entries, function(e) e$skeleton, character(1))
+  skel_counts <- table(skeletons)
+
+  decision_pat <- "(?i)(\\b(decision|constraint|core_rule|rule|must|require|policy|switch|adopt|selected|chosen|prefer|avoid|do not|never)\\b|\u51b3\u5b9a|\u91c7\u7528|\u7ea6\u675f|\u5fc5\u987b|\u89c4\u5219|\u8981\u6c42)"
+  bug_pat <- "(?i)(\\b(bug[-_#]?[0-9]+|unresolved|error|fail|failed|failure|critical|warning|fix|todo|fixme|issue|inflation|blocked)\\b|\u6545\u969c|\u62a5\u9519|\u672a\u89e3\u51b3|\u7f3a\u9677)"
+  target_pat <- "(?i)(\\b(project|codename|target|parameter|threshold|cutoff|budget|limit|config|endpoint|format|handle_id)\\b|\u4ee3\u53f7|\u53c2\u6570|\u9608\u503c|\u6307\u6807)"
+  assign_pat <- "[A-Za-z][A-Za-z0-9_.-]{1,32}\\s*=\\s*[^\\s,;]{1,40}"
+  id_pat <- "\\b[A-Z]{2,}[A-Z0-9]*-[A-Z0-9-]+\\b"
+  handle_pat <- "\\b(result|object|artifact|transcript):[A-Za-z0-9_.:-]+\\b"
+
+  scores <- vapply(raw_entries, function(e) {
+    ln <- e$line
+    freq <- as.integer(skel_counts[[e$skeleton]])
+    # Repeated template line across >= 3 occurrences -> boilerplate
+    if (freq >= 3L) {
+      return(-10)
+    }
+    s <- 0
+    if (grepl(decision_pat, ln, perl = TRUE)) s <- s + 6
+    if (grepl(bug_pat, ln, perl = TRUE)) s <- s + 6
+    if (grepl(target_pat, ln, perl = TRUE)) s <- s + 5
+    if (grepl(assign_pat, ln, perl = TRUE)) s <- s + 4
+    if (grepl(id_pat, ln, perl = TRUE)) s <- s + 4
+    if (grepl(handle_pat, ln, perl = TRUE)) s <- s + 5
+    if (identical(e$role, "user") && e$line_idx == 1L) s <- s + 2
+    if (identical(e$role, "assistant") && grepl("^Acknowledged\\b", ln, ignore.case = TRUE)) s <- s - 2
+    if (identical(e$role, "tool") && s == 0) s <- s - 3
+    s
+  }, numeric(1))
+
+  keep_idx <- which(scores >= 4)
+  if (length(keep_idx) == 0L) {
+    return(character())
+  }
+
+  # Deduplicate near-identical content (e.g. assistant echoing user's needle)
+  ord <- keep_idx[order(-scores[keep_idx], vapply(raw_entries[keep_idx], function(e) e$msg_idx, integer(1)))]
+  chosen <- integer()
+  seen_norm <- character()
+  for (k in ord) {
+    norm <- tolower(gsub("[^a-z0-9]+", "", raw_entries[[k]]$line))
+    # Skip if already subsumed by a higher-scored chosen line
+    if (!nzchar(norm)) next
+    dup <- any(vapply(seen_norm, function(sn) {
+      identical(sn, norm) || (nchar(norm) >= 20L && (grepl(norm, sn, fixed = TRUE) || grepl(sn, norm, fixed = TRUE)))
+    }, logical(1)))
+    if (dup) next
+    chosen <- c(chosen, k)
+    seen_norm <- c(seen_norm, norm)
+    if (length(chosen) >= max_lines) break
+  }
+
+  # Present chosen highlights in chronological order
+  chosen <- chosen[order(vapply(raw_entries[chosen], function(e) e$msg_idx, integer(1)),
+                         vapply(raw_entries[chosen], function(e) e$line_idx, integer(1)))]
+  vapply(raw_entries[chosen], function(e) {
+    sprintf("- [%s #%d] %s", e$role, e$msg_idx, e$line)
+  }, character(1))
 }
 
 #' @keywords internal
 summarize_message_span <- function(messages,
                                    max_messages = 8L,
-                                   max_chars_per_message = 160L,
-                                   max_total_chars = 1500L) {
+                                   max_chars_per_message = 200L,
+                                   max_total_chars = 1500L,
+                                   allow_llm = TRUE,
+                                   previous_summary = NULL,
+                                   total_compacted = length(messages)) {
   messages <- messages %||% list()
-  if (length(messages) == 0) {
+  if (length(messages) == 0L) {
     return("")
   }
 
   # Opt-in recall-first LLM summary. Default (no model configured) keeps the
-  # deterministic truncation below, so behavior is unchanged unless enabled.
-  compaction_model <- getOption("aisdk.compaction_model")
+  # deterministic salience compaction below, so behavior is unchanged unless enabled.
+  compaction_model <- if (isTRUE(allow_llm)) getOption("aisdk.compaction_model") else NULL
   if (!is.null(compaction_model)) {
     llm_summary <- tryCatch(
-      llm_compaction_summary(messages, compaction_model),
+      llm_compaction_summary(
+        messages = messages,
+        model = compaction_model,
+        previous_summary = previous_summary,
+        total_compacted = total_compacted
+      ),
       error = function(e) NULL
     )
     if (!is.null(llm_summary)) {
@@ -847,28 +1418,156 @@ summarize_message_span <- function(messages,
     }
   }
 
-  selected <- if (length(messages) <= max_messages) {
-    messages
-  } else {
-    head_count <- min(3L, length(messages))
-    tail_count <- min(3L, length(messages) - head_count)
-    c(
-      messages[seq_len(head_count)],
-      list(list(role = "system", content = sprintf("... %d earlier message(s) omitted ...", length(messages) - head_count - tail_count))),
-      tail(messages, tail_count)
-    )
-  }
+  n <- length(messages)
+  header <- sprintf("Compacted %d earlier message(s). Key trajectory:", as.integer(total_compacted))
 
-  lines <- c(
-    sprintf("Compacted %d earlier message(s). Key trajectory:", length(messages)),
-    vapply(selected, message_preview_text, character(1), max_chars = max_chars_per_message)
-  )
+  if (n <= max_messages) {
+    body_lines <- vapply(messages, message_preview_text, character(1), max_chars = max_chars_per_message)
+    lines <- c(header, body_lines)
+  } else {
+    head_count <- min(2L, n)
+    tail_count <- min(2L, n - head_count)
+    head_lines <- vapply(messages[seq_len(head_count)], message_preview_text, character(1),
+                         max_chars = max_chars_per_message)
+    tail_lines <- vapply(tail(messages, tail_count), message_preview_text, character(1),
+                         max_chars = max_chars_per_message)
+
+    salient_budget <- max(6L, min(24L, as.integer(max_total_chars / 180L)))
+    salient_lines <- extract_salient_span_lines(
+      messages,
+      max_lines = salient_budget,
+      max_chars_per_line = max_chars_per_message
+    )
+
+    lines <- c(header, head_lines)
+    if (length(salient_lines) > 0L) {
+      lines <- c(
+        lines,
+        sprintf("Key facts & decisions preserved from %d compacted message(s):", n),
+        salient_lines
+      )
+    } else {
+      lines <- c(
+        lines,
+        sprintf("system: ... %d earlier message(s) omitted ...", n - head_count - tail_count)
+      )
+    }
+    lines <- c(lines, tail_lines)
+  }
 
   text <- paste(lines, collapse = "\n")
   if (nchar(text, type = "chars") > max_total_chars) {
     text <- paste0(substr(text, 1L, max_total_chars - 3L), "...")
   }
+  attr(text, "compaction_source") <- "deterministic"
   text
+}
+
+#' @keywords internal
+# Build chunked, searchable transcript segments for newly evicted messages so
+# retrieval providers and `context_get(handle_id = "transcript:...", detail = "full")`
+# can recall archived middle-span details on demand.
+build_compacted_transcript_segments <- function(evicted_messages,
+                                                start_msg_index = 1L,
+                                                existing_segments = list(),
+                                                chunk_size = 8L,
+                                                max_segments = 16L,
+                                                regime = "unknown") {
+  evicted_messages <- evicted_messages %||% list()
+  segments <- existing_segments %||% list()
+  if (length(evicted_messages) == 0L) {
+    return(segments)
+  }
+
+  n <- length(evicted_messages)
+  chunk_size <- max(2L, as.integer(chunk_size))
+  starts <- seq.int(1L, n, by = chunk_size)
+  new_segs <- lapply(starts, function(s_idx) {
+    e_idx <- min(n, s_idx + chunk_size - 1L)
+    chunk <- evicted_messages[s_idx:e_idx]
+    abs_start <- as.integer(start_msg_index) + s_idx - 1L
+    abs_end <- as.integer(start_msg_index) + e_idx - 1L
+    salient <- extract_salient_span_lines(chunk, max_lines = 10L, max_chars_per_line = 220L)
+    previews <- vapply(chunk, message_preview_text, character(1), max_chars = 240L)
+    summary_text <- if (length(salient) > 0L) {
+      trim_context_preview(
+        paste(c(sprintf("Messages %d-%d:", abs_start, abs_end), utils::head(salient, 5L)), collapse = " "),
+        max_chars = 600L
+      )
+    } else {
+      trim_context_preview(
+        paste(c(sprintf("Messages %d-%d:", abs_start, abs_end), utils::head(previews, 3L)), collapse = " | "),
+        max_chars = 600L
+      )
+    }
+    detail_lines <- unique(c(
+      sprintf("Archived transcript segment (messages %d-%d):", abs_start, abs_end),
+      if (length(salient) > 0L) c("Key highlights:", salient) else NULL,
+      "Message previews:",
+      previews
+    ))
+    detail_text <- paste(detail_lines, collapse = "\n")
+    if (nchar(detail_text, type = "chars") > 2400L) {
+      detail_text <- paste0(substr(detail_text, 1L, 2397L), "...")
+    }
+    list(
+      id = sprintf("seg_%03d_%03d", abs_start, abs_end),
+      start_index = abs_start,
+      end_index = abs_end,
+      compacted_message_count = length(chunk),
+      summary = summary_text,
+      detail = detail_text,
+      created_at = as.character(Sys.time()),
+      regime = regime %||% "unknown"
+    )
+  })
+
+  # Drop legacy single-blob segments that lacked an id when replacing with chunked segments
+  segments <- Filter(function(seg) is.list(seg) && !is.null(seg$id), segments)
+  existing_ids <- vapply(segments, function(seg) as.character(seg$id %||% ""), character(1))
+  for (seg in new_segs) {
+    if (!(seg$id %in% existing_ids)) {
+      segments[[length(segments) + 1L]] <- seg
+      existing_ids <- c(existing_ids, seg$id)
+    }
+  }
+  if (length(segments) > max_segments) {
+    # Retain earliest anchor segment plus most recent segments
+    segments <- c(segments[1L], tail(segments, max_segments - 1L))
+  }
+  segments
+}
+
+#' @keywords internal
+# Persist load-bearing facts, decisions, and open loops from messages being
+# evicted into compaction so working_memory does not lose them.
+merge_evicted_working_memory <- function(state, evicted_messages) {
+  evicted_messages <- evicted_messages %||% list()
+  if (length(evicted_messages) == 0L) {
+    return(state)
+  }
+  salient <- extract_salient_span_lines(evicted_messages, max_lines = 12L, max_chars_per_line = 200L)
+  if (length(salient) == 0L) {
+    return(state)
+  }
+  clean_text <- sub("^- \\[[^]]+\\] ", "", salient)
+  is_dec <- grepl("(?i)(decision|switch|adopt|selected|chosen|method|\u51b3\u5b9a|\u91c7\u7528)", clean_text, perl = TRUE)
+  is_open <- grepl("(?i)(bug|unresolved|error|todo|fixme|open|remaining|\u672a\u89e3\u51b3|\u5f85)", clean_text, perl = TRUE)
+  is_fact <- !is_dec & !is_open
+
+  to_items <- function(texts) {
+    lapply(texts, function(txt) list(text = txt, source = "compacted_history"))
+  }
+  if (any(is_fact)) {
+    state$active_facts <- merge_state_items(to_items(clean_text[is_fact]), state$active_facts, max_items = 6L)
+  }
+  if (any(is_dec)) {
+    state$decisions <- merge_state_items(to_items(clean_text[is_dec]), state$decisions, max_items = 5L)
+  }
+  if (any(is_open)) {
+    state$open_loops <- merge_state_items(to_items(clean_text[is_open]), state$open_loops, max_items = 5L)
+  }
+  state
 }
 
 #' @keywords internal
@@ -1372,9 +2071,25 @@ synthesize_context_state <- function(session,
     )
   }
 
-  state$active_facts <- build_active_facts(session, state = state, messages = messages)
-  state$decisions <- build_decisions(messages = messages)
-  state$open_loops <- build_open_loops(state = state, messages = messages, generation_result = generation_result)
+  compacted_facts <- Filter(function(x) is.list(x) && identical(x$source %||% "", "compacted_history"), state$active_facts)
+  compacted_decisions <- Filter(function(x) is.list(x) && identical(x$source %||% "", "compacted_history"), state$decisions)
+  compacted_loops <- Filter(function(x) is.list(x) && identical(x$source %||% "", "compacted_history"), state$open_loops)
+
+  state$active_facts <- merge_state_items(
+    compacted_facts,
+    build_active_facts(session, state = state, messages = messages),
+    max_items = 6L
+  )
+  state$decisions <- merge_state_items(
+    compacted_decisions,
+    build_decisions(messages = messages),
+    max_items = 5L
+  )
+  state$open_loops <- merge_state_items(
+    compacted_loops,
+    build_open_loops(state = state, messages = messages, generation_result = generation_result),
+    max_items = 5L
+  )
   state$context_handles <- list_context_handles(session, state = state, persist = FALSE)
 
   llm_memory <- llm_synthesize_working_memory(
@@ -1961,12 +2676,15 @@ build_transcript_segment_retrieval <- function(state, query, limit = 2L, min_hit
   matches <- list()
   for (segment in rev(segments)) {
     summary <- segment$summary %||% ""
-    if (!retrieval_text_matches(summary, query, min_hits = min_hits)) {
+    detail <- segment$detail %||% ""
+    searchable <- paste(c(summary, detail), collapse = "\n")
+    if (!retrieval_text_matches(searchable, query, min_hits = min_hits)) {
       next
     }
+    preview_src <- if (nzchar(detail)) detail else summary
     matches[[length(matches) + 1L]] <- list(
-      summary = trim_context_preview(summary, max_chars = 180L),
-      preview = trim_context_preview(summary, max_chars = 180L)
+      summary = trim_context_preview(summary, max_chars = 240L),
+      preview = trim_context_preview(preview_src, max_chars = 400L)
     )
     if (length(matches) >= limit) {
       break
@@ -2665,7 +3383,7 @@ get_session_context_metrics <- function(session,
 
   provider <- substr(model_ref, 1L, sep_pos - 1L)
   model_id <- substr(model_ref, sep_pos + 1L, nchar(model_ref))
-  info <- tryCatch(get_model_info(provider, model_id), error = function(e) NULL)
+  info <- tryCatch(resolve_known_model_info(provider, model_id), error = function(e) NULL)
 
   override_window <- if (!is.null(session) && inherits(session, "ChatSession")) {
     session$get_metadata("context_window_override", default = NULL)
@@ -2680,10 +3398,12 @@ get_session_context_metrics <- function(session,
 
   context_window <- override_window %||% info$context$context_window %||% infer_session_context_window(provider, model_id)
   max_output <- override_max_output %||% info$context$max_output_tokens %||% NA_integer_
-  used_tokens <- estimate_prompt_tokens(
+  calibration <- get_token_calibration_factor(session, model_ref)
+  raw_used_tokens <- estimate_prompt_tokens(
     messages = messages %||% tryCatch(session$get_history(), error = function(e) list()),
     system = system_prompt %||% tryCatch(session$as_list()$system_prompt %||% "", error = function(e) "")
   )
+  used_tokens <- ceiling(raw_used_tokens * calibration)
   remaining_tokens <- if (!is.na(context_window) && !is.na(used_tokens)) {
     max(context_window - used_tokens, 0)
   } else {
@@ -2714,7 +3434,8 @@ get_session_context_metrics <- function(session,
 assemble_session_messages <- function(session,
                                       messages = NULL,
                                       system = NULL,
-                                      persist = TRUE) {
+                                      persist = TRUE,
+                                      allow_llm_compaction = TRUE) {
   if (is.null(session) || !inherits(session, "ChatSession")) {
     rlang::abort("assemble_session_messages() requires a ChatSession.")
   }
@@ -2739,52 +3460,206 @@ assemble_session_messages <- function(session,
 
   assembled_messages <- messages
   summary_block <- ""
+  compaction_records <- list()
 
-  if (mode != "off" && length(messages) > 0) {
+  if (!length(messages)) {
+    state$rolling_summary <- ""
+    state$compacted_message_count <- 0L
+    state$compaction_failures <- 0L
+    state$compaction_source <- NULL
+    state$transcript_segments <- list()
+    state$last_compaction_at <- NULL
+  } else if (mode != "off") {
     recent_n <- recent_context_window_size(metrics$regime %||% "unknown")
-    if (is.finite(recent_n) && length(messages) > recent_n) {
-      compacted_count <- length(messages) - recent_n
-      # Never let the kept window begin with a tool-result message whose
-      # assistant tool_use turn was compacted away — providers reject a
-      # tool_result with no matching tool_use (Anthropic 400). Walk the
-      # boundary back to keep each tool_use with its results.
-      compacted_count <- adjust_compacted_count_for_tool_pairs(messages, compacted_count)
-      if (compacted_count > 0) {
+    model_ref <- tryCatch(session$get_model_id(), error = function(e) NULL)
+    calibration <- get_token_calibration_factor(session, model_ref)
+    effective_input <- compute_effective_input_budget(metrics)
+
+    # Reset stale compacted count if history was externally shrunk/rewound.
+    prev_cut <- as.integer(state$compacted_message_count %||% 0L)
+    if (prev_cut >= length(messages)) {
+      prev_cut <- 0L
+      state$compacted_message_count <- 0L
+      state$rolling_summary <- ""
+      state$compaction_source <- NULL
+      state$transcript_segments <- list()
+    }
+
+    target_cut <- calculate_compaction_cut(
+      messages = messages,
+      metrics = metrics,
+      recent_n = recent_n,
+      calibration = calibration
+    )
+
+    llm_configured <- !is.null(getOption("aisdk.compaction_model"))
+    llm_circuit_open <- (state$compaction_failures %||% 0L) >= 3L
+    can_run_llm <- isTRUE(allow_llm_compaction) && llm_configured && !llm_circuit_open
+    has_existing_summary <- prev_cut > 0L && nzchar(state$rolling_summary %||% "")
+
+    if (has_existing_summary) {
+      # Hysteresis gate: hold the previous compaction boundary (keeping the
+      # summary block byte-identical for provider prefix cache hits) until
+      # either `stride` extra messages accumulate beyond `recent_n` OR the
+      # assembled prompt approaches 82% of the effective input window.
+      tail_msgs <- messages[(prev_cut + 1L):length(messages)]
+      stride <- getOption("aisdk.compaction_stride", 6L)
+      if (!is.numeric(stride) || length(stride) != 1L || !is.finite(stride) || stride < 1) {
+        stride <- 6L
+      }
+      stride <- as.integer(stride)
+      count_trigger <- is.finite(recent_n) && length(tail_msgs) > (recent_n + stride)
+      assembled_est <- ceiling(estimate_prompt_tokens(
+        messages = tail_msgs,
+        system = paste(c(system, state$rolling_summary), collapse = "\n\n")
+      ) * calibration)
+      token_trigger <- is.finite(effective_input) && assembled_est >= (effective_input * 0.82)
+      need_advance <- target_cut > prev_cut && (count_trigger || token_trigger)
+
+      # Never overwrite an existing LLM summary with a deterministic fallback
+      # during post-turn refresh_context_state(allow_llm_compaction = FALSE).
+      if (need_advance && !(llm_configured && !isTRUE(allow_llm_compaction))) {
+        compacted_count <- target_cut
+        delta_messages <- messages[(prev_cut + 1L):compacted_count]
         older_messages <- messages[seq_len(compacted_count)]
         assembled_messages <- messages[(compacted_count + 1L):length(messages)]
-      } else {
-        # The whole recent span is one unbroken tool chain: keep it all rather
-        # than orphan a tool_result.
-        older_messages <- list()
-        assembled_messages <- messages
-      }
 
-      if (compacted_count > 0 &&
-          (compacted_count != state$compacted_message_count || !nzchar(state$rolling_summary))) {
-        state$rolling_summary <- summarize_message_span(older_messages)
-        state$compacted_message_count <- compacted_count
-        state$transcript_segments <- list(list(
-          compacted_message_count = compacted_count,
-          summary = state$rolling_summary,
-          created_at = as.character(Sys.time()),
+        state$transcript_segments <- build_compacted_transcript_segments(
+          evicted_messages = delta_messages,
+          start_msg_index = prev_cut + 1L,
+          existing_segments = state$transcript_segments,
           regime = metrics$regime %||% "unknown"
-        ))
+        )
+        state <- merge_evicted_working_memory(state, delta_messages)
+
+        win <- metrics$context_window %||% NA_real_
+        max_sum_chars <- if (!is.na(win) && is.finite(win) && win >= 16000) {
+          min(4800L, max(1500L, as.integer(win * 0.12)))
+        } else {
+          1500L
+        }
+
+        used_llm <- FALSE
+        if (can_run_llm) {
+          use_incremental <- identical(state$compaction_source, "llm")
+          llm_out <- tryCatch(
+            llm_compaction_summary(
+              messages = if (use_incremental) delta_messages else older_messages,
+              model = getOption("aisdk.compaction_model"),
+              previous_summary = if (use_incremental) state$rolling_summary else NULL,
+              total_compacted = compacted_count
+            ),
+            error = function(e) NULL
+          )
+          if (!is.null(llm_out) && nzchar(llm_out)) {
+            compaction_records <- attr(llm_out, "usage_records", exact = TRUE) %||% list()
+            state$rolling_summary <- as.character(llm_out)
+            state$compaction_source <- "llm"
+            state$compaction_failures <- 0L
+            used_llm <- TRUE
+          } else {
+            state$compaction_failures <- as.integer(state$compaction_failures %||% 0L) + 1L
+          }
+        }
+        if (!used_llm) {
+          det_out <- summarize_message_span(
+            older_messages,
+            max_total_chars = max_sum_chars,
+            allow_llm = FALSE,
+            total_compacted = compacted_count
+          )
+          state$rolling_summary <- as.character(det_out)
+          state$compaction_source <- "deterministic"
+        }
+
+        state$compacted_message_count <- compacted_count
         state$last_compaction_at <- as.character(Sys.time())
         state <- append_context_event(
           state,
           "messages_compacted",
           list(
             compacted_message_count = as.character(compacted_count),
+            delta_messages = as.character(length(delta_messages)),
+            source = state$compaction_source %||% "deterministic",
             regime = metrics$regime %||% "unknown"
           )
         )
+        summary_block <- state$rolling_summary %||% ""
+      } else {
+        assembled_messages <- tail_msgs
+        summary_block <- state$rolling_summary %||% ""
       }
-      summary_block <- state$rolling_summary %||% ""
-    } else if (length(messages) == 0) {
-      state$rolling_summary <- ""
-      state$compacted_message_count <- 0L
-      state$transcript_segments <- list()
-      state$last_compaction_at <- NULL
+    } else if (target_cut > 0L) {
+      # Initial compaction. Defer when called from post-turn refresh under an
+      # active compaction_model so the pre-send path owns the single LLM call.
+      if (llm_configured && !isTRUE(allow_llm_compaction)) {
+        assembled_messages <- messages
+        summary_block <- state$rolling_summary %||% ""
+      } else {
+        compacted_count <- target_cut
+        older_messages <- messages[seq_len(compacted_count)]
+        assembled_messages <- messages[(compacted_count + 1L):length(messages)]
+
+        state$transcript_segments <- build_compacted_transcript_segments(
+          evicted_messages = older_messages,
+          start_msg_index = 1L,
+          existing_segments = state$transcript_segments,
+          regime = metrics$regime %||% "unknown"
+        )
+        state <- merge_evicted_working_memory(state, older_messages)
+
+        win <- metrics$context_window %||% NA_real_
+        max_sum_chars <- if (!is.na(win) && is.finite(win) && win >= 16000) {
+          min(4800L, max(1500L, as.integer(win * 0.12)))
+        } else {
+          1500L
+        }
+
+        used_llm <- FALSE
+        if (can_run_llm) {
+          llm_out <- tryCatch(
+            llm_compaction_summary(
+              messages = older_messages,
+              model = getOption("aisdk.compaction_model"),
+              previous_summary = NULL,
+              total_compacted = compacted_count
+            ),
+            error = function(e) NULL
+          )
+          if (!is.null(llm_out) && nzchar(llm_out)) {
+            compaction_records <- attr(llm_out, "usage_records", exact = TRUE) %||% list()
+            state$rolling_summary <- as.character(llm_out)
+            state$compaction_source <- "llm"
+            state$compaction_failures <- 0L
+            used_llm <- TRUE
+          } else {
+            state$compaction_failures <- as.integer(state$compaction_failures %||% 0L) + 1L
+          }
+        }
+        if (!used_llm) {
+          det_out <- summarize_message_span(
+            older_messages,
+            max_total_chars = max_sum_chars,
+            allow_llm = FALSE,
+            total_compacted = compacted_count
+          )
+          state$rolling_summary <- as.character(det_out)
+          state$compaction_source <- "deterministic"
+        }
+
+        state$compacted_message_count <- compacted_count
+        state$last_compaction_at <- as.character(Sys.time())
+        state <- append_context_event(
+          state,
+          "messages_compacted",
+          list(
+            compacted_message_count = as.character(compacted_count),
+            source = state$compaction_source %||% "deterministic",
+            regime = metrics$regime %||% "unknown"
+          )
+        )
+        summary_block <- state$rolling_summary %||% ""
+      }
     } else {
       summary_block <- state$rolling_summary %||% ""
     }
@@ -2861,6 +3736,7 @@ assemble_session_messages <- function(session,
     system = assembled_system,
     system_cache_prefix = stable_prefix,
     metrics = metrics,
-    state = state
+    state = state,
+    compaction_records = compaction_records
   )
 }

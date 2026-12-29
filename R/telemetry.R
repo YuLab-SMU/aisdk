@@ -6,7 +6,9 @@ NULL
 
 #' @title Telemetry Class
 #' @description
-#' R6 class for logging events in a structured format (JSON).
+#' R6 class for logging structured events. Content and argument
+#'   values are omitted by default. Set
+#'   `options(aisdk.diagnostics.include_content = TRUE)` for detailed logging.
 #' @export
 Telemetry <- R6::R6Class(
   "Telemetry",
@@ -31,11 +33,11 @@ Telemetry <- R6::R6Class(
     ),
     
     #' @description Initialize Telemetry
-    #' @param trace_id Optional trace ID. If NULL, generates a random one.
+    #' @param trace_id Optional trace ID. If NULL, generates a unique ID without consuming the R RNG.
     #' @param emit Logical; when TRUE, events are printed as JSON lines.
     initialize = function(trace_id = NULL, emit = TRUE) {
       if (is.null(trace_id)) {
-        self$trace_id <- digest(runif(1), algo = "md5")
+        self$trace_id <- runtime_id("trace_")
       } else {
         self$trace_id <- trace_id
       }
@@ -54,6 +56,7 @@ Telemetry <- R6::R6Class(
         ...
       )
 
+      event <- diagnostic_payload(event)
       self$events <- c(self$events, list(event))
 
       if (isTRUE(self$emit)) {
@@ -91,10 +94,14 @@ Telemetry <- R6::R6Class(
           
           self$log_event(
             "generation_end",
-            status = "success", 
+            status = if (identical(result$task_state$status %||% "completed", "completed")) {
+              "success"
+            } else result$task_state$status,
+            reason = result$decision$reason,
             steps = result$steps %||% 1,
             finish_reason = result$finish_reason,
             usage = result$usage,
+            usage_coverage = result$usage_coverage,
             estimated_cost_usd = cost
           )
         },
@@ -126,6 +133,9 @@ Telemetry <- R6::R6Class(
     #'   `raw_response$model` when not supplied.
     #' @return Estimated cost in USD, or `NULL` if the model/usage is unknown.
     calculate_cost = function(result, model_id = NULL) {
+      if (is.null(model_id) && !is.null(result$cost_usd)) {
+        return(if (is.na(result$cost_usd)) NULL else result$cost_usd)
+      }
       if (is.null(result$usage)) return(NULL)
       model_id <- model_id %||% result$raw_response$model %||% NULL
       if (is.null(model_id)) return(NULL)
@@ -141,6 +151,7 @@ compact_tool_argument_signature <- function(args, max_chars = 160) {
     return(NULL)
   }
 
+  if (!diagnostic_content_enabled()) return(diagnostic_size(args))
   payload <- tryCatch(
     safe_to_json(args, auto_unbox = TRUE),
     error = function(e) NULL

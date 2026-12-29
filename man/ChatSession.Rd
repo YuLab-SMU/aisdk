@@ -102,7 +102,7 @@ Initialize a new ChatSession.
 
 \item{\code{history}}{Optional initial message history (list of message objects).}
 
-\item{\code{max_steps}}{Maximum steps for tool execution loops. Default 10.}
+\item{\code{max_steps}}{Steps per execution window. Default 10.}
 
 \item{\code{registry}}{Optional ProviderRegistry for model resolution.}
 
@@ -249,7 +249,8 @@ The content of the last assistant message, or NULL.
 \if{html}{\out{<a id="method-ChatSession-clear_history"></a>}}
 \if{latex}{\out{\hypertarget{method-ChatSession-clear_history}{}}}
 \subsection{Method \code{clear_history()}}{
-Clear the conversation history.
+Clear conversation history, derived context and the Responses
+cursor. Explicit session memory, tools and model settings are retained.
 \subsection{Usage}{
 \if{html}{\out{<div class="r">}}\preformatted{ChatSession$clear_history(keep_system = TRUE)}\if{html}{\out{</div>}}
 }
@@ -515,14 +516,23 @@ Get token usage statistics.
 }
 
 \subsection{Returns}{
-A list with token counts and message stats.
+A list with token counts and message stats. \code{tool_calls_made}
+counts requested calls. \code{tool_calls_started} counts actual starts,
+including nested and repaired calls. \code{model_calls} counts model
+invocations. \code{unpriced_calls} indicates gaps in \code{total_cost_usd}.
 }
 }
 \if{html}{\out{<hr>}}
 \if{html}{\out{<a id="method-ChatSession-save"></a>}}
 \if{latex}{\out{\hypertarget{method-ChatSession-save}{}}}
 \subsection{Method \code{save()}}{
-Save session to a file.
+Save a versioned session snapshot with transcript, branches
+and settings. Set \code{session$set_metadata("save_memory", TRUE)} to
+include portable memory, or supply a character vector of selected keys.
+The default omits memory. Transcripts include the messages themselves.
+Rebind tools and hooks when loading. Live objects, result handles and
+fields named like credentials are excluded. See \code{restore_notes} in
+restored metadata for omissions.
 \subsection{Usage}{
 \if{html}{\out{<div class="r">}}\preformatted{ChatSession$save(path, format = NULL)}\if{html}{\out{</div>}}
 }
@@ -1063,7 +1073,8 @@ Character vector of object names.
 \if{html}{\out{<a id="method-ChatSession-checkpoint"></a>}}
 \if{latex}{\out{\hypertarget{method-ChatSession-checkpoint}{}}}
 \subsection{Method \code{checkpoint()}}{
-Save a memory snapshot to a file (checkpoint for Mission resume).
+Save a checkpoint including portable memory and branches.
+Live objects and credentials must be rebound when resuming.
 \subsection{Usage}{
 \if{html}{\out{<div class="r">}}\preformatted{ChatSession$checkpoint(path = NULL)}\if{html}{\out{</div>}}
 }

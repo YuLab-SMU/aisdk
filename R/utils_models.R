@@ -160,6 +160,93 @@ get_model_info <- function(provider, model_id) {
     NULL
 }
 
+#' @keywords internal
+gateway_model_id_candidates <- function(model_id) {
+    if (!is.character(model_id) || length(model_id) == 0L) {
+        return(character())
+    }
+    raw <- trimws(model_id[[1L]] %||% "")
+    if (!nzchar(raw)) {
+        return(character())
+    }
+    raw_no_tag <- sub(":[^:/]+$", "", raw)
+    leaf <- sub("^.*/", "", raw)
+    leaf_no_tag <- sub(":[^:/]+$", "", leaf)
+    unique(Filter(nzchar, c(raw, raw_no_tag, leaf, leaf_no_tag)))
+}
+
+#' @keywords internal
+resolve_known_model_info <- function(provider = NULL, model_id = NULL) {
+    if (!is.character(model_id) || length(model_id) == 0L) {
+        return(NULL)
+    }
+    id <- trimws(model_id[[1L]] %||% "")
+    if (!nzchar(id)) {
+        return(NULL)
+    }
+
+    prov <- if (is.character(provider) && length(provider) > 0L) {
+        tolower(trimws(provider[[1L]] %||% ""))
+    } else {
+        ""
+    }
+
+    if (nzchar(prov)) {
+        exact <- get_model_info(prov, id)
+        if (!is.null(exact)) {
+            return(exact)
+        }
+    }
+
+    config <- load_models_config()
+    if (length(config) == 0L) {
+        return(NULL)
+    }
+
+    candidates <- tolower(gateway_model_id_candidates(id))
+    if (length(candidates) == 0L) {
+        return(NULL)
+    }
+
+    match_in_models <- function(models, cand) {
+        if (is.null(models) || length(models) == 0L) {
+            return(NULL)
+        }
+        for (m in models) {
+            mid <- tolower(trimws(as.character(m$id %||% "")))
+            if (nzchar(mid) && identical(mid, cand)) {
+                return(m)
+            }
+        }
+        NULL
+    }
+
+    if (nzchar(prov) && !is.null(config[[prov]])) {
+        for (cand in candidates) {
+            found <- match_in_models(config[[prov]], cand)
+            if (!is.null(found)) {
+                return(found)
+            }
+        }
+    }
+
+    provider_names <- names(config)
+    ordered_providers <- c(
+        setdiff(provider_names, c(prov, "openrouter")),
+        intersect("openrouter", setdiff(provider_names, prov))
+    )
+    for (cand in candidates) {
+        for (p in ordered_providers) {
+            found <- match_in_models(config[[p]], cand)
+            if (!is.null(found)) {
+                return(found)
+            }
+        }
+    }
+
+    NULL
+}
+
 #' @title Generate Document Strings for Models
 #' @description
 #' Helper for roxygen2 `@eval` tag to dynamically insert supported models into documentation.

@@ -88,7 +88,7 @@ GeminiLanguageModel <- R6::R6Class(
                 } else if (!is.null(part$functionCall)) {
                     if (is.null(tool_calls)) tool_calls <- list()
                     tool_calls <- c(tool_calls, list(list(
-                        id = paste0("call_", part$functionCall$name, "_", sample(10000:99999, 1)),
+                        id = paste0("call_", part$functionCall$name, "_", runtime_id("")),
                         name = part$functionCall$name,
                         arguments = part$functionCall$args
                     )))

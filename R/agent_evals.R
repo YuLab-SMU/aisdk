@@ -375,9 +375,12 @@ expect_tool_args <- function(result, tool, args, info = NULL) {
 #' the result. Use it to catch regressions (e.g. an agent that suddenly takes
 #' twice as many steps or tokens) on a static task.
 #' @param result A generation result from `generate_text()`.
-#' @param max_tokens Optional cap on `result$usage$total_tokens`.
+#' @param max_tokens Optional cap on `result$usage$total_tokens`. Set
+#'   `options(aisdk.eval.strict_usage = TRUE)` to fail this check if any call
+#'   has unknown token usage. By default, only known counts are checked.
 #' @param max_steps Optional cap on `result$steps`.
-#' @param max_tool_calls Optional cap on the number of tool calls made.
+#' @param max_tool_calls Optional cap on tool starts, including nested calls
+#'   and retries. Falls back to the request count for older results.
 #' @param info Optional context for the failure message.
 #' @return Invisibly, a list of the observed metrics.
 #' @export
@@ -386,9 +389,15 @@ expect_run_within <- function(result, max_tokens = NULL, max_steps = NULL,
   observed <- list(
     total_tokens = result$usage$total_tokens %||% NA_real_,
     steps = result$steps %||% NA_real_,
-    tool_calls = length(eval_result_tool_calls(result))
+    tool_calls = result$task_state$budget$tool_calls_started %||% length(eval_result_tool_calls(result))
   )
   failures <- character(0)
+  coverage <- result$usage_coverage
+  incomplete <- !is.null(coverage) && coverage$known_calls < coverage$model_calls
+  if (isTRUE(getOption("aisdk.eval.strict_usage", FALSE)) && !is.null(max_tokens) &&
+      (is.na(observed$total_tokens) || incomplete)) {
+    failures <- c(failures, "token usage is unknown for one or more calls")
+  }
   if (!is.null(max_tokens) && !is.na(observed$total_tokens) && observed$total_tokens > max_tokens) {
     failures <- c(failures, sprintf("total_tokens %g > %g", observed$total_tokens, max_tokens))
   }
@@ -448,13 +457,17 @@ eval_model_id <- function(model) {
 #' and aggregate the results — pass rate plus the token and cost regression
 #' signals the runtime already captures. This is the harness the `expect_*`
 #' assertions plug into for regression testing across many cases.
+#' Each task starts with an independent Responses cursor. Incomplete tasks
+#' fail without calling their grading function.
 #' @param tasks A list of [eval_task()]s.
 #' @param model A model object or "provider:model" string used for every task.
 #' @param registry Optional ProviderRegistry.
 #' @param ... Extra arguments passed to every `generate_text()` call.
 #' @return An `aisdk_eval_suite_result`: a list with `tasks` (per-task
 #'   name/passed/total_tokens/cost_usd/steps), `pass_rate`, `n`, `passed`,
-#'   `total_tokens`, and `total_cost`.
+#'   `total_tokens`, `total_cost` and `usage_coverage`. Totals include known
+#'   calls. Inspect `known_calls` and `priced_calls` against `model_calls`
+#'   to identify incomplete totals.
 #' @export
 run_eval_suite <- function(tasks, model = NULL, registry = NULL, ...) {
   if (!is.list(tasks) || length(tasks) == 0) {
@@ -468,21 +481,26 @@ run_eval_suite <- function(tasks, model = NULL, registry = NULL, ...) {
     task <- tasks[[i]]
     name <- task$name %||% paste0("task_", i)
     call_args <- c(
-      list(model = resolved, prompt = task$prompt, system = task$system, registry = registry),
+      list(model = isolate_response_model(resolved), prompt = task$prompt,
+           system = task$system, registry = registry),
       task$args %||% list(), extra
     )
     result <- tryCatch(do.call(generate_text, call_args), error = function(e) e)
     if (inherits(result, "error")) {
+      partial <- attach_call_accounting(list(), attr(result, "usage_records") %||% list())
       return(list(name = name, passed = FALSE, error = conditionMessage(result),
-                  total_tokens = NA_real_, cost_usd = NA_real_, steps = NA_real_))
+                  usage_coverage = partial$usage_coverage, steps = NA_real_,
+                  total_tokens = partial$usage$total_tokens %||% NA_real_, cost_usd = partial$cost_usd))
     }
-    passed <- isTRUE(tryCatch(task$check(result), error = function(e) FALSE))
+    completed <- identical(result$task_state$status %||% "completed", "completed")
+    passed <- completed && isTRUE(tryCatch(task$check(result), error = function(e) FALSE))
     list(
       name = name,
       passed = passed,
-      error = NA_character_,
+      error = if (completed) NA_character_ else result$decision$reason %||% result$task_state$status,
       total_tokens = result$usage$total_tokens %||% NA_real_,
-      cost_usd = estimate_cost(result$usage, model_id),
+      cost_usd = result$cost_usd %||% estimate_cost(result$usage, model_id),
+      usage_coverage = result$usage_coverage,
       steps = result$steps %||% NA_real_
     )
   })
@@ -490,9 +508,16 @@ run_eval_suite <- function(tasks, model = NULL, registry = NULL, ...) {
   passed_vec <- vapply(rows, function(r) isTRUE(r$passed), logical(1))
   total_tokens <- sum(vapply(rows, function(r) r$total_tokens %||% NA_real_, numeric(1)), na.rm = TRUE)
   costs <- vapply(rows, function(r) r$cost_usd %||% NA_real_, numeric(1))
+  coverage <- list(
+    model_calls = sum(vapply(rows, function(r) r$usage_coverage$model_calls %||% 0, numeric(1))),
+    known_calls = sum(vapply(rows, function(r) r$usage_coverage$known_calls %||% 0, numeric(1))),
+    priced_calls = sum(vapply(rows, function(r) r$usage_coverage$priced_calls %||% 0, numeric(1))),
+    complete = length(rows) > 0 && all(vapply(rows, function(r) isTRUE(r$usage_coverage$complete), logical(1)))
+  )
   structure(
     list(
       tasks = rows,
+      usage_coverage = coverage,
       n = length(rows),
       passed = sum(passed_vec),
       pass_rate = mean(passed_vec),

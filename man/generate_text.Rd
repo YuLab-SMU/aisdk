@@ -65,15 +65,26 @@ run in the session's environment, enabling cross-agent data sharing.}
 
 \item{registry}{Optional ProviderRegistry to use (defaults to global registry).}
 
-\item{...}{Additional arguments passed to the model.}
+\item{...}{Additional model arguments. A named \code{context_window} sets
+the local token budget. The runtime checks the assembled input, including
+tools, before each model call. It reserves output space and a safety
+margin. If the result still cannot fit, the call is blocked with
+\code{context_limit}. Estimates can differ from provider token counts.}
 }
 \value{
-A GenerateResult object with text and optionally tool_calls.
-When max_steps > 1 and tools are used, the result includes:
-\itemize{
-\item steps: Number of steps taken
-\item all_tool_calls: List of all tool calls made across all steps
-}
+A GenerateResult with \code{text}, \code{finish_reason} and \code{task_state}.
+Only \code{task_state$status == "completed"} indicates completion. Truncated
+output keeps its original finish reason and may include partial text.
+\code{steps} counts main model turns. \code{all_tool_calls} lists requests and
+\code{all_tool_results} holds their outcomes. \code{tool_attempts} also includes
+nested and repaired calls. \code{task_state$budget$tool_calls_started} counts
+actual starts, excluding denied and skipped requests. Large tool results
+keep their local \code{raw_result} and expose a bounded \code{model_result} with
+a \code{handle_id}. \code{task_state$budget$requests} records input estimates and
+preflight decisions. \code{usage_records} tracks each model invocation,
+including policy, finalizer, and nested calls. \code{usage} and \code{cost_usd}
+aggregate available measurements and per-model cost estimates. Check
+\code{usage_coverage} for missing usage or prices.
 }
 \description{
 Generate text using a language model. This is the primary high-level function
@@ -83,6 +94,21 @@ When tools are provided, the function automatically executes tool calls and
 feeds results back to the LLM in a task-state driven runtime. \code{max_steps}
 controls one execution window; the runtime may open another window or
 finalize from tool observations instead of silently stopping at the boundary.
+}
+\details{
+\code{options(aisdk.tool_discovery = TRUE)} enables per-run selection from
+skills and tools marked \code{meta$defer = TRUE}. The default is off. Below
+the smaller of 4096 estimated tokens and 10\% of the context window the
+entire catalog is kept. To tune the trigger and the number of matches,
+use \code{options(aisdk.tool_discovery = list(max_tokens = 2048, limit = 3))}.
+Explicit tool names, forced choices, core tools and tools without opt-in
+metadata stay available. Sandbox calls retain their full catalog.
+
+With a reduced catalog, \code{tool_search} returns matching summaries and makes
+selected schemas available on the next request. The usual approval and
+context checks still apply. Skill bodies are read with \code{load_skill}.
+\code{task_state$budget$discovery} records the full and initial catalog token
+estimates and the number of searches. Search can add model calls.
 }
 \examples{
 \donttest{

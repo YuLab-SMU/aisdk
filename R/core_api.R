@@ -510,6 +510,127 @@ append_text_tool_result_messages <- function(messages, result, tool_results) {
   messages
 }
 
+# Keep sync and streaming requests identical up to the transport boundary.
+prepare_generation_request <- function(model, prompt, system, temperature, max_tokens, tools,
+                                       require_post_tool_protocol, sandbox, skills, session,
+                                       hooks, registry, ...) {
+  was_null_model <- is.null(model)
+  requested_model_id <- if (is.character(model) && length(model) == 1) model else NULL
+  effective_model_id <- requested_model_id %||% if (was_null_model && is.null(session)) get_model() else NULL
+
+  # Resolve model from string ID if needed
+  model <- resolve_model(model, registry, type = "language")
+  if (is.null(effective_model_id) && is.null(session)) {
+    resolved_id <- generation_model_id(model)
+    if (nzchar(resolved_id)) effective_model_id <- resolved_id
+  }
+
+  default_runtime <- if (is.null(session)) {
+    configured <- model_config_runtime_options(effective_model_id)
+    if (was_null_model) {
+      explicit_default <- get_default_model_runtime_options()
+      list(
+        context_window = explicit_default$context_window %||% configured$context_window,
+        max_output_tokens = explicit_default$max_output_tokens %||% configured$max_output_tokens,
+        call_options = merge_call_options(
+          configured$call_options %||% list(),
+          explicit_default$call_options %||% list()
+        )
+      )
+    } else {
+      configured
+    }
+  } else {
+    list()
+  }
+  default_call_options <- default_runtime$call_options %||% list()
+  default_context_window <- default_runtime$context_window %||% NULL
+  default_max_output_tokens <- default_runtime$max_output_tokens %||% NULL
+
+  # Handle skills parameter
+  skill_registry <- NULL
+  if (!is.null(skills)) {
+    skill_registry <- coerce_skill_registry(skills, recursive = TRUE, project_dir = getwd())
+
+    # Add skill tools to the tools list
+    skill_tools <- create_skill_tools(skill_registry)
+    tools <- if (is.null(tools)) skill_tools else c(tools, skill_tools)
+  }
+
+  tools <- filter_tools_for_model_capabilities(tools, model, session = session)
+  use_text_tool_fallback <- !native_tool_calling_enabled(model)
+  require_post_tool_protocol <- isTRUE(require_post_tool_protocol) || isTRUE(use_text_tool_fallback)
+
+  assembled_system <- system
+  catalog_params <- merge_call_options(default_call_options, list(...))
+  if (is.null(catalog_params[["context_window"]]) && !is.null(default_context_window)) {
+    catalog_params$context_window <- default_context_window
+  }
+  catalog <- prepare_tool_catalog(tools, skill_registry, model, session, prompt,
+                                  catalog_params,
+                                  sandbox, use_text_tool_fallback)
+  tools <- catalog$tools
+  if (nzchar(catalog$prompt)) {
+    system <- paste(c(system, catalog$prompt), collapse = "\n\n")
+  }
+
+  # Bind only the tools retained by the capability filter.
+  dispatch <- NULL
+  if (isTRUE(sandbox) && !is.null(tools) && length(tools) > 0) {
+    dispatch <- new_tool_dispatch()
+    parent_env <- if (!is.null(session)) session$get_envir() else NULL
+    sandbox_mgr <- SandboxManager$new(
+      tools = sandbox_dispatch_tools(tools, hooks, dispatch),
+      parent_env = parent_env
+    )
+    # Inject sandbox usage instructions into system prompt
+    sandbox_prompt <- create_sandbox_system_prompt(sandbox_mgr)
+    system <- if (is.null(system)) sandbox_prompt else paste(system, "\n\n", sandbox_prompt, sep = "")
+    # Replace all tools with the single execute_r_code meta-tool
+    tools <- list(create_r_code_tool(sandbox_mgr))
+  }
+
+  # Trigger on_generation_start (input guardrail: may revise the prompt)
+  if (!is.null(hooks)) {
+    prompt <- with_generation_guard(hooks$trigger_generation_start(model, prompt, tools))
+  }
+
+  if (isTRUE(use_text_tool_fallback) && !is.null(tools) && length(tools) > 0) {
+    tool_prompt <- build_text_tool_system_prompt(tools)
+    if (nzchar(tool_prompt)) {
+      system <- if (is.null(system)) tool_prompt else paste(system, "\n\n", tool_prompt, sep = "")
+    }
+  }
+  if (isTRUE(require_post_tool_protocol) && !is.null(tools) && length(tools) > 0) {
+    protocol_prompt <- post_tool_protocol_system_prompt(use_text_tool_fallback = use_text_tool_fallback)
+    system <- if (is.null(system)) protocol_prompt else paste(system, "\n\n", protocol_prompt, sep = "")
+  }
+
+  # Build initial messages
+  messages <- build_messages(prompt, system)
+  validate_model_messages(model, messages)
+
+  # Initial request parameters. Discovery can add tools on a later step.
+  base_params <- merge_call_options(
+    default_call_options,
+    list(
+      temperature = temperature,
+      max_tokens = max_tokens,
+      tools = if (isTRUE(use_text_tool_fallback)) NULL else tools,
+      ...
+    )
+  )
+  if (is.null(base_params[["context_window"]]) && !is.null(default_context_window)) {
+    base_params$context_window <- default_context_window
+  }
+
+  list(model = model, messages = messages, base_params = base_params,
+       tools = tools, dispatch = dispatch, discovery = catalog$state,
+       assembled_system = assembled_system, require_post_tool_protocol = require_post_tool_protocol,
+       use_text_tool_fallback = use_text_tool_fallback,
+       default_max_output_tokens = default_max_output_tokens)
+}
+
 #' @title Generate Text
 #' @description
 #' Generate text using a language model. This is the primary high-level function
@@ -519,6 +640,21 @@ append_text_tool_result_messages <- function(messages, result, tool_results) {
 #' feeds results back to the LLM in a task-state driven runtime. `max_steps`
 #' controls one execution window; the runtime may open another window or
 #' finalize from tool observations instead of silently stopping at the boundary.
+#'
+#' @details
+#' `options(aisdk.tool_discovery = TRUE)` enables per-run selection from
+#' skills and tools marked `meta$defer = TRUE`. The default is off. Below
+#' the smaller of 4096 estimated tokens and 10% of the context window the
+#' entire catalog is kept. To tune the trigger and the number of matches,
+#' use `options(aisdk.tool_discovery = list(max_tokens = 2048, limit = 3))`.
+#' Explicit tool names, forced choices, core tools and tools without opt-in
+#' metadata stay available. Sandbox calls retain their full catalog.
+#'
+#' With a reduced catalog, `tool_search` returns matching summaries and makes
+#' selected schemas available on the next request. The usual approval and
+#' context checks still apply. Skill bodies are read with `load_skill`.
+#' `task_state$budget$discovery` records the full and initial catalog token
+#' estimates and the number of searches. Search can add model calls.
 #'
 #' @param model Either a LanguageModelV1 object, or a string ID like "openai:gpt-4o".
 #' @param prompt A character string prompt, or a list of messages.
@@ -548,13 +684,24 @@ append_text_tool_result_messages <- function(messages, result, tool_results) {
 #'   run in the session's environment, enabling cross-agent data sharing.
 #' @param hooks Optional HookHandler object for intercepting events.
 #' @param registry Optional ProviderRegistry to use (defaults to global registry).
-#' @param ... Additional arguments passed to the model.
-#' @return A GenerateResult object with text and optionally tool_calls.
-#'   When max_steps > 1 and tools are used, the result includes:
-#'   \itemize{
-#'     \item steps: Number of steps taken
-#'     \item all_tool_calls: List of all tool calls made across all steps
-#'   }
+#' @param ... Additional model arguments. A named `context_window` sets
+#'   the local token budget. The runtime checks the assembled input, including
+#'   tools, before each model call. It reserves output space and a safety
+#'   margin. If the result still cannot fit, the call is blocked with
+#'   `context_limit`. Estimates can differ from provider token counts.
+#' @return A GenerateResult with `text`, `finish_reason` and `task_state`.
+#'   Only `task_state$status == "completed"` indicates completion. Truncated
+#'   output keeps its original finish reason and may include partial text.
+#'   `steps` counts main model turns. `all_tool_calls` lists requests and
+#'   `all_tool_results` holds their outcomes. `tool_attempts` also includes
+#'   nested and repaired calls. `task_state$budget$tool_calls_started` counts
+#'   actual starts, excluding denied and skipped requests. Large tool results
+#'   keep their local `raw_result` and expose a bounded `model_result` with
+#'   a `handle_id`. `task_state$budget$requests` records input estimates and
+#'   preflight decisions. `usage_records` tracks each model invocation,
+#'   including policy, finalizer, and nested calls. `usage` and `cost_usd`
+#'   aggregate available measurements and per-model cost estimates. Check
+#'   `usage_coverage` for missing usage or prices.
 #' @export
 #' @examples
 #' \donttest{
@@ -582,128 +729,109 @@ generate_text <- function(model = NULL,
                           hooks = NULL,
                           registry = NULL,
                           ...) {
-  requested_model_id <- if (is.character(model) && length(model) == 1) model else NULL
-  effective_model_id <- requested_model_id %||% if (is.null(model) && is.null(session)) get_model() else NULL
-  default_call_options <- if (is.null(session)) {
-    configured <- model_config_runtime_options(effective_model_id)$call_options %||% list()
-    if (is.null(model)) {
-      merge_call_options(configured, get_default_model_runtime_options()$call_options %||% list())
-    } else {
-      configured
-    }
-  } else {
-    list()
-  }
-
-  # Resolve model from string ID if needed
-  model <- resolve_model(model, registry, type = "language")
-
-  # Handle skills parameter
-  skill_registry <- NULL
-  if (!is.null(skills)) {
-    skill_registry <- coerce_skill_registry(skills, recursive = TRUE, project_dir = getwd())
-
-    # Inject skill summaries into system prompt
-    skill_prompt <- skill_registry$generate_prompt_section()
-    if (nzchar(skill_prompt)) {
-      system <- if (is.null(system)) skill_prompt else paste(system, "\n\n", skill_prompt, sep = "")
-    }
-
-    # Add skill tools to the tools list
-    skill_tools <- create_skill_tools(skill_registry)
-    tools <- if (is.null(tools)) skill_tools else c(tools, skill_tools)
-  }
-
-  tools <- filter_tools_for_model_capabilities(tools, model, session = session)
-  use_text_tool_fallback <- !native_tool_calling_enabled(model)
-  require_post_tool_protocol <- isTRUE(require_post_tool_protocol) || isTRUE(use_text_tool_fallback)
-
-  # Handle sandbox mode: bind tools into SandboxManager, replace with meta-tool
-  if (isTRUE(sandbox) && !is.null(tools) && length(tools) > 0) {
-    parent_env <- if (!is.null(session)) session$get_envir() else NULL
-    sandbox_mgr <- SandboxManager$new(
-      tools = tools,
-      parent_env = parent_env
-    )
-    # Inject sandbox usage instructions into system prompt
-    sandbox_prompt <- create_sandbox_system_prompt(sandbox_mgr)
-    system <- if (is.null(system)) sandbox_prompt else paste(system, "\n\n", sandbox_prompt, sep = "")
-    # Replace all tools with the single execute_r_code meta-tool
-    tools <- list(create_r_code_tool(sandbox_mgr))
-  }
-
-  # Trigger on_generation_start (input guardrail: may revise the prompt)
-  if (!is.null(hooks)) {
-    prompt <- hooks$trigger_generation_start(model, prompt, tools)
-  }
-
-  if (isTRUE(use_text_tool_fallback) && !is.null(tools) && length(tools) > 0) {
-    tool_prompt <- build_text_tool_system_prompt(tools)
-    if (nzchar(tool_prompt)) {
-      system <- if (is.null(system)) tool_prompt else paste(system, "\n\n", tool_prompt, sep = "")
-    }
-  }
-  if (isTRUE(require_post_tool_protocol) && !is.null(tools) && length(tools) > 0) {
-    protocol_prompt <- post_tool_protocol_system_prompt(use_text_tool_fallback = use_text_tool_fallback)
-    system <- if (is.null(system)) protocol_prompt else paste(system, "\n\n", protocol_prompt, sep = "")
-  }
-
-  # Build initial messages
-  messages <- build_messages(prompt, system)
-  validate_model_messages(model, messages)
-
-  # Build base params (tools stay constant across steps)
-  base_params <- merge_call_options(
-    default_call_options,
-    list(
-      temperature = temperature,
-      max_tokens = max_tokens,
-      tools = if (isTRUE(use_text_tool_fallback)) NULL else tools,
-      ...
-    )
+  request <- prepare_generation_request(
+    model, prompt, system, temperature, max_tokens, tools, require_post_tool_protocol,
+    sandbox, skills, session, hooks, registry, ...
   )
-
-  initial_messages_len <- length(messages)
-  run_id <- paste0("run_", generate_stable_id("generate_text", Sys.time(), stats::runif(1)))
+  run_id <- runtime_id("run_")
 
   result <- run_agent_runtime(
-    model = model,
-    messages = messages,
-    base_params = base_params,
-    tools = tools,
+    model = request$model,
+    dispatch = request$dispatch,
+    discovery = request$discovery,
+    assembled_system = request$assembled_system,
+    messages = request$messages,
+    base_params = request$base_params,
+    tools = request$tools,
     session = session,
     hooks = hooks,
     stream = FALSE,
     run_id = run_id,
     max_steps = max_steps,
     max_tool_result_errors = max_tool_result_errors,
-    require_post_tool_protocol = require_post_tool_protocol,
-    use_text_tool_fallback = use_text_tool_fallback,
-    initial_messages_len = initial_messages_len
+    require_post_tool_protocol = request$require_post_tool_protocol,
+    use_text_tool_fallback = request$use_text_tool_fallback,
+    default_max_output_tokens = request$default_max_output_tokens
   )
 
-  # Attach an estimated USD cost for this generation (cache-aware, from the
-  # aggregated usage + the model's pricing). NA when pricing is unknown.
-  # Accepts a GenerateResult (real providers) or a result-shaped list (mocks).
-  if (!is.null(result) && !is.null(result$usage)) {
+  finish_generation(result, request$model, hooks, session)
+}
+
+# A guardrail can itself fail with an API error. Switching models must
+# never be used to bypass it or repeat the work it already observed.
+with_generation_guard <- function(expr) {
+  tryCatch(expr, error = function(e) {
+    attr(e, "aisdk_no_replay") <- TRUE
+    stop(e)
+  })
+}
+
+#' @keywords internal
+finish_generation <- function(result, model, hooks, session) {
+  # Legacy result shapes can lack a per-model estimate.
+  if (is.null(result$cost_usd) && !is.null(result$usage)) {
     result$cost_usd <- estimate_cost(result$usage, generation_model_id(model))
   }
 
-  # Trigger on_generation_end (output guardrail: may revise/replace the result)
-  if (!is.null(hooks)) {
-    result <- hooks$trigger_generation_end(result)
+  if (is.null(hooks)) return(result)
+
+  # R6 hooks may mutate in place or return a new result containing only text.
+  # Preserve the completed tool exchanges and accounting in either case.
+  text <- result$text %||% ""
+  messages <- result$messages_added %||% list()
+  fields <- c("steps", "all_tool_calls", "all_tool_results", "tool_attempts", "usage",
+              "usage_records", "usage_coverage", "cost_usd", "finish_reason", "task_state",
+              "run_state", "run_trace", "decision", "stream_events")
+  original <- lapply(fields, function(field) result[[field]])
+  result <- with_generation_guard(hooks$trigger_generation_end(result))
+  for (i in seq_along(fields)) {
+    field <- fields[[i]]
+    if (is.null(result[[field]]) && !is.null(original[[i]])) result[[field]] <- original[[i]]
   }
+  # A guardrail can replace a completed answer with a terminal refusal.
+  # Preserve the original accounting and any pre-existing failure.
+  status <- provider_terminal_status(result$finish_reason)
+  state <- result$task_state
+  if (!is.null(status) && identical(state$status, "completed")) {
+    result$decision <- terminal_decision(status, result$finish_reason)
+    state <- task_state_set_decision(state, result$decision)
+    state <- task_state_set_status(state, status, blocker = result$finish_reason)
+    state$can_finalize <- FALSE
+    state$details$stop_reason <- result$finish_reason
+    state$details$retryable <- FALSE
+    result$task_state <- state
+    result$run_state <- state
+  }
+  revised <- result$text %||% ""
+  display_only <- !is.null(session) && isTRUE(session$get_metadata("display_only_revisions"))
+  if (!identical(revised, text)) {
+    if (display_only) {
+      result$display_only_revision <- TRUE
+    } else {
+      last <- length(messages)
+      if (last && identical(messages[[last]]$role, "assistant") &&
+          !length(messages[[last]]$tool_calls) && identical(messages[[last]]$content, text)) {
+        messages[[last]] <- NULL
+      }
+      if (nzchar(revised)) messages <- c(messages, list(list(role = "assistant", content = revised)))
+      result$history_revised <- TRUE
+    }
+  }
+  result$messages_added <- messages
 
   result
 }
 
 #' @keywords internal
-# An error worth failing over to another model: a provider/API error or a
-# network condition (outage, rate limit, auth, server, timeout). A plain R
-# error from user tool/code is NOT — it would fail identically on every model.
+# Respect definitive HTTP statuses and retain support for older providers
+# that signal only a generic aisdk_api_error condition.
 is_fallback_worthy_error <- function(e) {
+  if (isTRUE(attr(e, "aisdk_no_replay")) || inherits(e, "aisdk_stream_partial_error")) return(FALSE)
+  if (inherits(e, "aisdk_api_error") && !is.null(e$status)) {
+    return(isTRUE(api_status_retryable(e$status)))
+  }
   inherits(e, "aisdk_api_error") ||
-    inherits(e, c("aisdk_stream_error", "aisdk_stream_start_error", "aisdk_stream_partial_error")) ||
+    inherits(e, c("aisdk_stream_error", "aisdk_stream_start_error")) ||
     isTRUE(tryCatch(is_network_error_condition(e), error = function(x) FALSE))
 }
 
@@ -727,7 +855,8 @@ generation_model_id <- function(model) {
 #' classify/summarize each row) and pairs with [estimate_cost()] for totals.
 #'
 #' @param prompts A character vector or list of prompts.
-#' @param model A model (id or object) used for every prompt.
+#' @param model A model (id or object) used for every prompt. Each item starts
+#'   with an independent Responses cursor, including in sequential mode.
 #' @param concurrency Max worker processes (default 4). Effective on
 #'   Unix/macOS via `parallel::mclapply`; Windows and `concurrency = 1` run
 #'   sequentially.
@@ -744,7 +873,7 @@ generate_batch <- function(prompts, model = NULL, concurrency = 4L, registry = N
   resolved <- resolve_model(model, registry, type = "language")
   run_one <- function(p) {
     tryCatch(
-      generate_text(model = resolved, prompt = p, registry = registry, ...),
+      generate_text(model = isolate_response_model(resolved), prompt = p, registry = registry, ...),
       error = function(e) e
     )
   }
@@ -754,6 +883,12 @@ generate_batch <- function(prompts, model = NULL, concurrency = 4L, registry = N
     .Platform$OS.type != "windows" &&
     requireNamespace("parallel", quietly = TRUE)
   if (use_parallel) {
+    # Ensure forked workers never reuse parent keep-alive sockets even if the
+    # package was loaded without .onLoad (e.g. sourced directly). Do not
+    # overwrite an ancestor PID if generate_batch() is called inside a fork.
+    if (is.null(.aisdk_http_fork_state$owner_pid)) {
+      .aisdk_http_fork_state$owner_pid <- Sys.getpid()
+    }
     parallel::mclapply(prompts, run_one, mc.cores = min(workers, length(prompts)))
   } else {
     lapply(prompts, run_one)
@@ -762,35 +897,55 @@ generate_batch <- function(prompts, model = NULL, concurrency = 4L, registry = N
 
 #' @title Generate Text with Model Fallback
 #' @description
-#' Try `generate_text()` with each model in turn, falling over to the next when
-#' a model fails with a provider/API or network error (rate limit, outage,
-#' auth, server, timeout) — the resilience pattern used by production agent
-#' harnesses. A non-API error (e.g. a bug in a tool) is raised immediately, not
-#' masked by a fallback.
+#' Try `generate_text()` with successive models on provider or transport
+#' failures, including retryable blocked network results. Permanent HTTP
+#' errors and guardrail errors are raised immediately. No automatic replay
+#' occurs after a tool has started or partial output has been delivered.
+#' Truncation, refusal and cancellation also stop fallback.
 #'
 #' @param prompt The prompt (character or messages list).
 #' @param models A non-empty list/vector of models (ids or objects) tried in order.
 #' @param ... Passed to every `generate_text()` call (system, tools, etc.).
 #' @param on_fallback Optional `function(failed_model, next_model, error)` called
 #'   before each fallover, e.g. to log it.
-#' @return The first successful `GenerateResult`. Errors with class
-#'   `aisdk_all_models_failed` if every model fails.
+#' @return The first terminal `GenerateResult`, including a blocked result
+#'   when there is no safe fallback left. Raises `aisdk_all_models_failed`
+#'   if all models throw provider errors.
 #' @export
 generate_text_fallback <- function(prompt, models, ..., on_fallback = NULL) {
   if (length(models) == 0) {
     rlang::abort("`models` must contain at least one model.")
   }
   last_error <- NULL
+  attempts <- list()
   for (i in seq_along(models)) {
     m <- models[[i]]
     result <- tryCatch(
       generate_text(model = m, prompt = prompt, ...),
       error = function(e) e
     )
+    records <- if (inherits(result, "error")) attr(result, "usage_records") else result$usage_records
+    for (record in records) {
+      record$attempt <- i
+      attempts[[record$call_id]] <- record
+    }
     if (!inherits(result, "error")) {
-      return(result)
+      state <- result$task_state
+      if (!isTRUE(state$details$retryable) || !identical(state$status, "blocked") ||
+          !identical(state$decision$reason, "network_error") || i == length(models)) {
+        if (i > 1L && length(attempts)) {
+          result <- attach_call_accounting(result, attempts)
+          result$task_state$budget$model_calls <- length(attempts)
+          result$run_state <- result$task_state
+        }
+        return(result)
+      }
+      # Preserve the error argument of on_fallback for blocked network results.
+      result <- structure(list(message = state$blocker %||% "Network error", call = NULL),
+                          class = c("aisdk_api_network_error", "aisdk_api_error", "error", "condition"))
     }
     last_error <- result
+    attr(last_error, "usage_records") <- unname(attempts)
     # A non-API/non-network error would recur on every model — surface it now.
     if (!is_fallback_worthy_error(result)) {
       stop(result)
@@ -809,10 +964,42 @@ generate_text_fallback <- function(prompt, models, ..., on_fallback = NULL) {
   )
 }
 
+# Keep the typed event stream open through the output guardrail. The legacy
+# text callback remains tied to each individual provider invocation.
+new_stream_log <- function(listener, run_id) {
+  log <- new.env(parent = emptyenv())
+  if (!is.function(listener)) return(log)
+  force(run_id)
+  log$events <- list()
+  log$step <- 0L
+  log$emit <- function(type, text = NULL, done = FALSE, metadata = list()) {
+    sequence <- length(log$events) + 1L
+    event <- c(list(type = type, text = text, done = done, step = log$step,
+                    run_id = run_id, sequence = sequence), metadata)
+    event$attempt <- event$attempt %||% 1L
+    log$events[[sequence]] <- event
+    listener(event)
+    invisible(event)
+  }
+  log$finish <- function(status, reason, retryable = FALSE) {
+    if (isTRUE(log$done)) return(invisible(NULL))
+    log$done <- TRUE
+    log$emit("done", done = TRUE, metadata = list(
+      status = status, reason = reason, blocked = status != "completed", retryable = retryable
+    ))
+  }
+  log
+}
+
 #' @title Stream Text
 #' @description
 #' Generate text using a language model with streaming output.
 #' This function provides a real-time stream of tokens through a callback.
+#'
+#' @details
+#' See [generate_text()] for optional tool and skill discovery and
+#' [execute_tool_calls()] for bounded HTTP concurrency. A streamed tool
+#' call is scheduled only after its arguments have been fully received.
 #'
 #' @param model Either a LanguageModelV1 object, or a string ID like "openai:gpt-4o".
 #' @param prompt A character string prompt, or a list of messages.
@@ -841,18 +1028,22 @@ generate_text_fallback <- function(prompt, models, ..., on_fallback = NULL) {
 #'   terminal backend ([create_stream_renderer()]); pass any Renderer-conforming
 #'   object (e.g. from a web UI, [create_capture_renderer()], or
 #'   [create_null_renderer()]) to render agent output elsewhere.
-#' @param on_event Optional `function(event)` receiving the typed event stream
-#'   instead of the plain `callback` — useful to render reasoning, tool calls,
-#'   and answer text distinctly. Each `event` is a list with `type`, `text`,
-#'   `done`, `step`, and a `reason`. Types: `"thinking_text"` (provider
-#'   reasoning), `"text_delta"` (streamed answer text), `"intermediate_text"`
-#'   (text before a tool call / protocol correction), `"final_text"` (the final
-#'   answer), and `"done"`. When `on_event` is supplied the plain `callback` does
-#'   not fire — read answer text from `"text_delta"` events instead.
+#' @param on_event Optional `function(event)` receiving typed events in place
+#'   of the plain per-model `callback`. Each event includes `type`, `text`,
+#'   `done`, `run_id`, `sequence`, `step`, `attempt` and `reason`. Text events
+#'   include `"thinking_text"`, `"text_delta"`, `"intermediate_text"` and
+#'   `"final_text"`. Tool events (`"tool_start"` and `"tool_result"`) include
+#'   `tool_call_id` and `status`. One `"done"` event reports the task status
+#'   and reason, including on blocking, error or cancellation.
 #' @param .stream_event_callback Internal callback for typed stream events.
 #'   Superseded by `on_event` when both are given.
-#' @param ... Additional arguments passed to the model.
-#' @return A GenerateResult object (accumulated from the stream).
+#' @param ... Additional model arguments. A named `context_window` sets
+#'   the local token budget. The runtime checks the assembled input, including
+#'   tools, before each model call. It reserves output space and a safety
+#'   margin. If the result still cannot fit, the call is blocked with
+#'   `context_limit`. Estimates can differ from provider token counts.
+#' @return A GenerateResult object accumulated from the stream, with the
+#'   same per-call `usage_records` and `usage_coverage` as [generate_text()].
 #' @export
 #' @examples
 #' \donttest{
@@ -882,96 +1073,25 @@ stream_text <- function(model = NULL,
                         on_event = NULL,
                         .stream_event_callback = NULL,
                         ...) {
-  # Public typed-event stream: on_event supersedes the internal hook. Pure
-  # plumbing onto the existing .stream_event_callback path — no change to the
-  # streaming logic itself.
   if (!is.null(on_event)) {
     if (!is.function(on_event)) {
       rlang::abort("`on_event` must be a function of one argument (the event list).")
     }
     .stream_event_callback <- on_event
   }
-  requested_model_id <- if (is.character(model) && length(model) == 1) model else NULL
-  effective_model_id <- requested_model_id %||% if (is.null(model) && is.null(session)) get_model() else NULL
-  default_call_options <- if (is.null(session)) {
-    configured <- model_config_runtime_options(effective_model_id)$call_options %||% list()
-    if (is.null(model)) {
-      merge_call_options(configured, get_default_model_runtime_options()$call_options %||% list())
-    } else {
-      configured
-    }
-  } else {
-    list()
+  run_id <- runtime_id("run_")
+  stream_log <- new_stream_log(.stream_event_callback, run_id)
+  if (is.function(stream_log$finish)) {
+    on.exit({
+      # Preserve the original exception even if the listener itself failed.
+      status <- if (isTRUE(stream_log$cancelled)) "cancelled" else "error"
+      tryCatch(stream_log$finish(status, status), error = function(e) NULL)
+    }, add = TRUE)
   }
-
-  model <- resolve_model(model, registry, type = "language")
-
-  # Handle skills parameter
-  skill_registry <- NULL
-  if (!is.null(skills)) {
-    skill_registry <- coerce_skill_registry(skills, recursive = TRUE, project_dir = getwd())
-
-    # Inject skill summaries into system prompt
-    skill_prompt <- skill_registry$generate_prompt_section()
-    if (nzchar(skill_prompt)) {
-      system <- if (is.null(system)) skill_prompt else paste(system, "\n\n", skill_prompt, sep = "")
-    }
-
-    # Add skill tools to the tools list
-    skill_tools <- create_skill_tools(skill_registry)
-    tools <- if (is.null(tools)) skill_tools else c(tools, skill_tools)
-  }
-
-  tools <- filter_tools_for_model_capabilities(tools, model, session = session)
-  use_text_tool_fallback <- !native_tool_calling_enabled(model)
-  require_post_tool_protocol <- isTRUE(require_post_tool_protocol) || isTRUE(use_text_tool_fallback)
-
-  # Handle sandbox mode: bind tools into SandboxManager, replace with meta-tool
-  if (isTRUE(sandbox) && !is.null(tools) && length(tools) > 0) {
-    parent_env <- if (!is.null(session)) session$get_envir() else NULL
-    sandbox_mgr <- SandboxManager$new(
-      tools = tools,
-      parent_env = parent_env
-    )
-    # Inject sandbox usage instructions into system prompt
-    sandbox_prompt <- create_sandbox_system_prompt(sandbox_mgr)
-    system <- if (is.null(system)) sandbox_prompt else paste(system, "\n\n", sandbox_prompt, sep = "")
-    # Replace all tools with the single execute_r_code meta-tool
-    tools <- list(create_r_code_tool(sandbox_mgr))
-  }
-
-  # Trigger on_generation_start (input guardrail: may revise the prompt)
-  if (!is.null(hooks)) {
-    prompt <- hooks$trigger_generation_start(model, prompt, tools)
-  }
-
-  if (isTRUE(use_text_tool_fallback) && !is.null(tools) && length(tools) > 0) {
-    tool_prompt <- build_text_tool_system_prompt(tools)
-    if (nzchar(tool_prompt)) {
-      system <- if (is.null(system)) tool_prompt else paste(system, "\n\n", tool_prompt, sep = "")
-    }
-  }
-  if (isTRUE(require_post_tool_protocol) && !is.null(tools) && length(tools) > 0) {
-    protocol_prompt <- post_tool_protocol_system_prompt(use_text_tool_fallback = use_text_tool_fallback)
-    system <- if (is.null(system)) protocol_prompt else paste(system, "\n\n", protocol_prompt, sep = "")
-  }
-
-  messages <- build_messages(prompt, system)
-  validate_model_messages(model, messages)
-
-  # Build base params
-  base_params <- merge_call_options(
-    default_call_options,
-    list(
-      temperature = temperature,
-      max_tokens = max_tokens,
-      tools = if (isTRUE(use_text_tool_fallback)) NULL else tools,
-      ...
-    )
+  request <- prepare_generation_request(
+    model, prompt, system, temperature, max_tokens, tools, require_post_tool_protocol,
+    sandbox, skills, session, hooks, registry, ...
   )
-
-  initial_messages_len <- length(messages)
-  run_id <- paste0("run_", generate_stable_id("stream_text", Sys.time(), stats::runif(1)))
 
   # Agent output is rendered through the UI-agnostic Renderer contract. Default
   # to the built-in cli/terminal backend; callers (e.g. aisdk.shiny, a custom UI,
@@ -981,10 +1101,13 @@ stream_text <- function(model = NULL,
   }
 
   result <- run_agent_runtime(
-    model = model,
-    messages = messages,
-    base_params = base_params,
-    tools = tools,
+    model = request$model,
+    dispatch = request$dispatch,
+    discovery = request$discovery,
+    assembled_system = request$assembled_system,
+    messages = request$messages,
+    base_params = request$base_params,
+    tools = request$tools,
     session = session,
     hooks = hooks,
     stream = TRUE,
@@ -993,24 +1116,26 @@ stream_text <- function(model = NULL,
     run_id = run_id,
     max_steps = max_steps,
     max_tool_result_errors = max_tool_result_errors,
-    require_post_tool_protocol = require_post_tool_protocol,
-    use_text_tool_fallback = use_text_tool_fallback,
-    initial_messages_len = initial_messages_len,
-    stream_event_callback = .stream_event_callback
+    require_post_tool_protocol = request$require_post_tool_protocol,
+    use_text_tool_fallback = request$use_text_tool_fallback,
+    stream_log = stream_log,
+    default_max_output_tokens = request$default_max_output_tokens
   )
 
-  # Attach an estimated USD cost for this generation (cache-aware, from the
-  # aggregated usage + the model's pricing). NA when pricing is unknown.
-  # Accepts a GenerateResult (real providers) or a result-shaped list (mocks).
-  if (!is.null(result) && !is.null(result$usage)) {
-    result$cost_usd <- estimate_cost(result$usage, generation_model_id(model))
+  result <- finish_generation(result, request$model, hooks, session)
+  if (is.function(stream_log$emit)) {
+    state <- result$task_state
+    status <- state$status %||% provider_terminal_status(result$finish_reason) %||% "completed"
+    reason <- state$decision$reason %||% result$finish_reason %||% status
+    if (nzchar(result$text %||% "")) {
+      stream_log$emit("final_text", text = result$text, metadata = list(
+        reason = reason, status = status, blocked = status != "completed",
+        already_streamed = identical(paste(stream_log$chunks, collapse = ""), result$text)
+      ))
+    }
+    stream_log$finish(status, reason, isTRUE(state$details$retryable))
+    result$stream_events <- stream_log$events
   }
-
-  # Trigger on_generation_end (output guardrail: may revise/replace the result)
-  if (!is.null(hooks)) {
-    result <- hooks$trigger_generation_end(result)
-  }
-
   result
 }
 
@@ -1152,20 +1277,7 @@ handle_network_error <- function(e, rethrow = TRUE) {
   is_network_error <- is_network_error_condition(e)
 
   if (is_network_error) {
-    if (requireNamespace("cli", quietly = TRUE)) {
-      cli::cli_alert_danger("Network Connection Interrupted")
-      cli::cli_alert_info("Don't worry! This process is designed to be resilient.")
-      cli::cli_ul()
-      cli::cli_li("If you were running a task, it is safe to re-run.")
-      cli::cli_li("Option 1: Simply run the last command again.")
-      cli::cli_li("Option 2: Ask the agent to 'Continue where you left off'.")
-      cli::cli_end()
-    } else {
-      message("\n!!! Network Connection Interrupted !!!")
-      message("Don't worry! It is safe to re-run this task.")
-      message("Option 1: Simply run the last command again.")
-      message("Option 2: Ask the agent to 'Continue where you left off'.\n")
-    }
+    message("Network connection interrupted. Check completed tool actions before retrying.")
   }
 
   if (isTRUE(rethrow)) {
@@ -1231,7 +1343,7 @@ enrich_language_model_capabilities <- function(model) {
   }
 
   info <- tryCatch(
-    get_model_info(provider, model_id),
+    resolve_known_model_info(provider, model_id),
     error = function(e) NULL
   )
   config_caps <- info$capabilities %||% list()
@@ -1268,7 +1380,7 @@ model_capability_value <- function(model, capability, registry = NULL) {
   provider <- substr(model_id, 1, sep_pos - 1)
   provider_model <- substr(model_id, sep_pos + 1, nchar(model_id))
   info <- tryCatch(
-    get_model_info(provider, provider_model),
+    resolve_known_model_info(provider, provider_model),
     error = function(e) NULL
   )
   caps <- info$capabilities %||% list()

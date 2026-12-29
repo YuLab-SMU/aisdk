@@ -15,6 +15,7 @@ session_checkout_branch(session, branch_id)
 \code{TRUE} if the branch exists and was activated, else \code{FALSE}.
 }
 \description{
-Makes the given branch the session's active branch.
+Restores the selected branch's transcript and working context. Rebuilds
+retrieval state and the provider cursor from local messages on the next turn.
 }
 \keyword{internal}

@@ -30,7 +30,11 @@ List-style functions receive a single list argument containing parameters.}
 \item{layer}{Tool layer: "llm" (loaded into context) or "computer" (executed via bash/filesystem).
 Default is "llm". Computer layer tools are not loaded into context but executed via bash.}
 
-\item{meta}{Optional metadata associated with the tool (e.g., \code{list(cache_control = list(type = "ephemeral"))}).}
+\item{meta}{Optional metadata associated with the tool (e.g., \code{list(cache_control = list(type = "ephemeral"))}).
+Use \code{defer = TRUE} to allow \code{\link[=generate_text]{generate_text()}} to defer this schema when
+discovery is enabled. \code{core = TRUE} keeps the tool available. An optional
+\code{max_result_chars} (at least 128) limits the model-facing preview,
+including its handle. It does not limit the download or the raw R value.}
 }
 \value{
 A Tool object.
@@ -38,6 +42,19 @@ A Tool object.
 \description{
 Factory function to create a Tool object. This is the recommended way
 to define tools for LLM function calling.
+}
+\details{
+For an HTTP read, set \code{meta$transport = "http_get"}. In this mode \code{execute}
+is a pure request builder. It returns an HTTP(S) URL or a list with \code{url}
+and optional named character \code{headers}. Build URLs from trusted endpoints
+and encode each argument. The SDK validates the arguments, omits \code{.envir},
+performs one GET without following redirects and returns the response text.
+Non-2xx status codes are errors. \code{meta$timeout_seconds} defaults to 30.
+
+To allow overlap with other independent GETs, declare \code{read_only = TRUE},
+\code{concurrency_safe = TRUE}, \code{idempotent = TRUE} and a nonempty character
+\code{resource_id} in \code{meta}. Use the same ID for a shared resource. See
+\code{\link[=execute_tool_calls]{execute_tool_calls()}} for concurrency and cancellation settings.
 }
 \examples{
 \donttest{

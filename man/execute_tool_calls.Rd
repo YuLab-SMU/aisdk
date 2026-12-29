@@ -23,7 +23,10 @@ execute_tool_calls(
 tool functions can access and modify variables in this environment,
 enabling cross-agent data sharing through a shared session environment.}
 
-\item{repair_enabled}{Whether to attempt tool call repair (default TRUE).}
+\item{repair_enabled}{Whether to attempt tool call repair (default TRUE).
+Automatic retries of a failed skill script additionally require
+\code{meta$idempotent = TRUE} on the tool. Each attempt repeats validation
+and approval. A fallback code tool must also opt in.}
 }
 \value{
 A list of execution results, each containing:
@@ -32,6 +35,8 @@ A list of execution results, each containing:
 \item name: The tool name
 \item result: The execution result (or error message)
 \item is_error: TRUE if an error occurred during execution
+\item status, started: Outcome and whether the tool function was entered
+\item observer_error: Optional end-hook error, separate from execution
 }
 }
 \description{
@@ -46,4 +51,16 @@ Implements multi-layer defense strategy:
 \item Argument parsing with JSON repair
 \item Error capture and structured error responses
 }
+}
+\details{
+By default tools run serially. \code{options(aisdk.tool_concurrency = 3L)}
+allows up to three adjacent, independently declared HTTP GETs to overlap
+(maximum 16). See \code{\link[=tool]{tool()}} for the metadata contract. Arbitrary R tools,
+computer tools and repeated resource IDs are barriers. Approval precedes
+submission. Results, end hooks and history follow input order.
+
+Set \code{meta$cancel_on_error = TRUE} to stop further submissions on execution
+failure. Already submitted reads may finish. Calls that never started
+retain their IDs and \code{not_started} status. No request is retried by the
+scheduler. Interrupting a transfer cannot undo remote effects.
 }

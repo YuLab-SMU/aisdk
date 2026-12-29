@@ -113,7 +113,7 @@ session is created.}
 
 \item{\code{model}}{Optional model override. Uses session's model if not provided.}
 
-\item{\code{max_steps}}{Maximum ReAct loop iterations. Default 10.}
+\item{\code{max_steps}}{Steps per execution window. Default 10.}
 
 \item{\code{...}}{Additional arguments passed to generate_text.}
 }
@@ -153,7 +153,7 @@ Run the agent with streaming output.
 
 \item{\code{model}}{Optional model override.}
 
-\item{\code{max_steps}}{Maximum ReAct loop iterations. Default 10.}
+\item{\code{max_steps}}{Steps per execution window. Default 10.}
 
 \item{\code{...}}{Additional arguments passed to stream_text.}
 }

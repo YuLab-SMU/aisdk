@@ -20,6 +20,37 @@ responses_normalize_state_mode <- function(mode) {
   mode
 }
 
+# Only the Responses language model carries a provider cursor across calls.
+# Keep that behavior for direct callers; independent work gets a fresh cursor.
+# A shallow R6 clone preserves shared configuration without copying transports.
+isolate_response_model <- function(model, resume = FALSE) {
+  if (!inherits(model, "OpenAIResponsesLanguageModel")) return(model)
+  model <- model$clone(deep = FALSE)
+  if (!resume) model$reset()
+  model
+}
+
+# Both transport paths expose the same cache subset and reasoning counts.
+responses_usage <- function(u) {
+  if (is.null(u)) return(NULL)
+  usage <- list(prompt_tokens = u$input_tokens %||% u$prompt_tokens,
+                completion_tokens = u$output_tokens %||% u$completion_tokens,
+                total_tokens = u$total_tokens)
+  usage$cached_tokens <- u$input_tokens_details$cached_tokens %||%
+    u$prompt_tokens_details$cached_tokens %||% u$cached_tokens
+  usage$reasoning_tokens <- u$output_tokens_details$reasoning_tokens %||% u$reasoning_tokens
+  usage
+}
+
+# Internal context estimate travels with the same R6 copy as the cursor.
+responses_cursor_size <- function(model) {
+  if (!inherits(model, "OpenAIResponsesLanguageModel") || is.null(model$get_last_response_id())) {
+    return(NULL)
+  }
+  state <- model$.__enclos_env__$private
+  if (state$use_server_state()) state$last_response_tokens else NULL
+}
+
 # TRUE when an error indicates the endpoint rejected `previous_response_id`
 # (HTTP-stateless Responses proxies), so the caller can drop it and retry with
 # the full transcript.
@@ -58,6 +89,7 @@ OpenAIResponsesLanguageModel <- R6::R6Class(
   private = list(
     config = NULL,
     last_response_id = NULL,
+    last_response_tokens = 0,
     # Set once an endpoint rejects `previous_response_id`; from then on this
     # model instance stays stateless (resends full history) for the session.
     state_unsupported = FALSE,
@@ -512,6 +544,7 @@ OpenAIResponsesLanguageModel <- R6::R6Class(
     #' Call this to start a fresh conversation.
     reset = function() {
       private$last_response_id <- NULL
+      private$last_response_tokens <- 0
       invisible(self)
     },
 
@@ -560,6 +593,7 @@ OpenAIResponsesLanguageModel <- R6::R6Class(
             # Endpoint is HTTP-stateless: drop server state, stay stateless for
             # the rest of the session, and retry once with the full transcript.
             private$last_response_id <- NULL
+            private$last_response_tokens <- 0
             private$state_unsupported <- responses_previous_id_unsupported(e)
             do_post(private$build_responses_body(params, stream = FALSE))
           }
@@ -568,31 +602,23 @@ OpenAIResponsesLanguageModel <- R6::R6Class(
         do_post(body)
       }
 
-      # Update internal state with new response ID
-      private$last_response_id <- response$id
-
       # Parse the output
       parsed <- private$parse_output(response)
+      finish_reason <- response$status %||% response$stop_reason
+      usage <- responses_usage(response$usage)
 
-      # Build usage info
-      usage <- NULL
-      if (!is.null(response$usage)) {
-        usage <- list(
-          prompt_tokens = response$usage$input_tokens %||% response$usage$prompt_tokens,
-          completion_tokens = response$usage$output_tokens %||% response$usage$completion_tokens,
-          total_tokens = response$usage$total_tokens
-        )
-        # Include reasoning tokens if available
-        if (!is.null(response$usage$output_tokens_details$reasoning_tokens)) {
-          usage$reasoning_tokens <- response$usage$output_tokens_details$reasoning_tokens
-        }
+      # Only advance the server-side cursor on non-terminal completions; failed,
+      # cancelled, or truncated responses cannot safely seed a follow-up turn.
+      if (!is.null(response$id) && is.null(provider_terminal_status(finish_reason))) {
+        private$last_response_id <- response$id
+        private$last_response_tokens <- usage$total_tokens %||% usage_total(usage)
       }
 
       GenerateResult$new(
         text = parsed$text,
         reasoning = parsed$reasoning,
         usage = usage,
-        finish_reason = response$status %||% response$stop_reason,
+        finish_reason = finish_reason,
         raw_response = response,
         tool_calls = parsed$tool_calls,
         response_id = response$id
@@ -797,17 +823,14 @@ OpenAIResponsesLanguageModel <- R6::R6Class(
                   }
                 }
               }
-            } else if (event_type == "response.completed" || event_type == "response.done") {
+            } else if (event_type %in% c("response.completed", "response.done", "response.incomplete",
+                                      "response.failed", "response.cancelled")) {
               # Response completed - contains full response with output array
               if (!is.null(data$response)) {
                 stream_state$response_id <- data$response$id
-                stream_state$finish_reason <- data$response$status
+                stream_state$finish_reason <- data$response$status %||% sub("^response[.]", "", event_type)
                 if (!is.null(data$response$usage)) {
-                  stream_state$full_usage <- list(
-                    prompt_tokens = data$response$usage$input_tokens,
-                    completion_tokens = data$response$usage$output_tokens,
-                    total_tokens = data$response$usage$total_tokens
-                  )
+                  stream_state$full_usage <- responses_usage(data$response$usage)
                 }
                 # If no text/reasoning accumulated from deltas, parse from full output
                 # Some providers (e.g., Volcano Ark) may not send delta events
@@ -840,6 +863,7 @@ OpenAIResponsesLanguageModel <- R6::R6Class(
           aisdk_api_error = function(e) {
             if (!responses_previous_id_rejected(e)) stop(e)
             private$last_response_id <- NULL
+            private$last_response_tokens <- 0
             private$state_unsupported <- responses_previous_id_unsupported(e)
             run_responses_stream(private$build_responses_body(params, stream = TRUE))
           }
@@ -848,9 +872,11 @@ OpenAIResponsesLanguageModel <- R6::R6Class(
         run_responses_stream(body)
       }
 
-      # Update internal state
-      if (!is.null(stream_state$response_id)) {
+      # Update internal state only when the response completed normally.
+      if (!is.null(stream_state$response_id) && is.null(provider_terminal_status(stream_state$finish_reason))) {
         private$last_response_id <- stream_state$response_id
+        private$last_response_tokens <- stream_state$full_usage$total_tokens %||%
+          usage_total(stream_state$full_usage)
       }
 
       # Finalize tool calls
@@ -944,7 +970,7 @@ stream_responses_api <- function(url, headers, body, callback,
   req <- apply_request_timeout_config(req, timeout_config)
   req <- httr2::req_error(req, is_error = function(resp) FALSE)
 
-  resp <- httr2::req_perform_connection(req)
+  resp <- stream_perform_connection(req)
   on.exit(close(resp), add = TRUE)
 
   status <- httr2::resp_status(resp)

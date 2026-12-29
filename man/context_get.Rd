@@ -18,5 +18,7 @@ A list with handle metadata and optional bounded content.
 }
 \description{
 Resolve a compact context handle to either its summary metadata or a bounded
-detailed representation.
+detailed representation. A \verb{result:} handle has a lifetime of at most
+one hour and is scoped to its session and branch. Up to 32 large results
+are retained in memory. File saves omit these temporary values.
 }

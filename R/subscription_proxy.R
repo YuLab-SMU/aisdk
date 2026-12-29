@@ -96,7 +96,7 @@ probe_proxy_endpoint <- function(url, timeout = 2) {
       req <- httr2::request(url)
       req <- httr2::req_timeout(req, timeout)
       req <- httr2::req_error(req, is_error = function(resp) FALSE)
-      resp <- httr2::req_perform(req)
+      resp <- perform_request(req)
       out$status <- httr2::resp_status(resp)
       out$reachable <- TRUE
       out$body <- tryCatch(httr2::resp_body_string(resp), error = function(e) NULL)

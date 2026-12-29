@@ -435,3 +435,24 @@ create_sandbox_system_prompt <- function(sandbox) {
 
     prompt
 }
+
+# The outer execute_r_code approval does not authorize its individual tools.
+# Wrap only runtime-bound tools so standalone SandboxManager callers retain
+# their API and nested calls preserve the original R return value.
+sandbox_dispatch_tools <- function(tools, hooks, state) {
+  lapply(tools, function(obj) {
+    force(obj)
+    Tool$new(
+      name = obj$name, description = obj$description, parameters = obj$parameters,
+      layer = obj$layer, meta = obj$meta,
+      execute = function(args) {
+        call <- list(id = runtime_id("sandbox_"),
+                     name = obj$name, arguments = args)
+        result <- dispatch_tool_calls(list(call), list(obj), hooks,
+                                      state = state, serialize = FALSE)[[1L]]
+        if (result$is_error) rlang::abort(result$result)
+        result$raw_result
+      }
+    )
+  })
+}

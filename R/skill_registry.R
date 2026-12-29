@@ -198,6 +198,7 @@ SkillRegistry <- R6::R6Class(
         skill_files <- c(root_files, subdir_files)
       }
       
+      private$.search_index <- NULL
       for (skill_file in skill_files) {
         skill_dir <- dirname(skill_file)
         
@@ -219,6 +220,7 @@ SkillRegistry <- R6::R6Class(
     refresh = function(clear = TRUE) {
       roots <- self$list_roots()
       if (isTRUE(clear)) {
+        private$.search_index <- NULL
         private$.skills <- list()
       }
       if (nrow(roots) == 0) {
@@ -350,12 +352,18 @@ SkillRegistry <- R6::R6Class(
         ))
       }
       
+      collapse_field <- function(val, sep = " ") {
+        if (is.null(val) || !length(val)) return("")
+        parts <- as.character(val)
+        parts <- parts[!is.na(parts) & nzchar(parts)]
+        paste(parts, collapse = sep)
+      }
       data.frame(
         name = sapply(private$.skills, function(s) s$name),
-        description = sapply(private$.skills, function(s) s$description %||% ""),
-        aliases = sapply(private$.skills, function(s) paste(s$aliases %||% character(0), collapse = ", ")),
-        when_to_use = sapply(private$.skills, function(s) s$when_to_use %||% ""),
-        paths = sapply(private$.skills, function(s) paste(s$paths %||% character(0), collapse = ", ")),
+        description = sapply(private$.skills, function(s) collapse_field(s$description)),
+        aliases = sapply(private$.skills, function(s) collapse_field(s$aliases, ", ")),
+        when_to_use = sapply(private$.skills, function(s) collapse_field(s$when_to_use)),
+        paths = sapply(private$.skills, function(s) collapse_field(s$paths, ", ")),
         path = sapply(private$.skills, function(s) s$path),
         row.names = NULL,
         stringsAsFactors = FALSE
@@ -387,7 +395,17 @@ SkillRegistry <- R6::R6Class(
       query <- query %||% ""
       file_paths <- file_paths %||% character(0)
 
-      rows <- lapply(names(private$.skills), function(skill_name) {
+      candidates <- names(private$.skills)
+      if (!length(file_paths) && length(candidates) >= 16L) {
+        candidates <- private$query_candidates(query)
+      }
+      collapse_field <- function(val, sep = " ") {
+        if (is.null(val) || !length(val)) return("")
+        parts <- as.character(val)
+        parts <- parts[!is.na(parts) & nzchar(parts)]
+        paste(parts, collapse = sep)
+      }
+      rows <- lapply(candidates, function(skill_name) {
         skill <- private$.skills[[skill_name]]
         breakdown <- private$score_skill(skill, query = query, file_paths = file_paths, cwd = cwd)
         if (breakdown$score <= 0) {
@@ -398,10 +416,10 @@ SkillRegistry <- R6::R6Class(
           name = skill$name,
           score = breakdown$score,
           matched_by = paste(breakdown$matched_by, collapse = ", "),
-          description = skill$description %||% "",
-          when_to_use = skill$when_to_use %||% "",
-          aliases = paste(skill$aliases %||% character(0), collapse = ", "),
-          paths = paste(skill$paths %||% character(0), collapse = ", "),
+          description = collapse_field(skill$description),
+          when_to_use = collapse_field(skill$when_to_use),
+          aliases = collapse_field(skill$aliases, ", "),
+          paths = collapse_field(skill$paths, ", "),
           stringsAsFactors = FALSE
         )
       })
@@ -425,39 +443,7 @@ SkillRegistry <- R6::R6Class(
     #' This can be injected into the system prompt.
     #' @return Character string with formatted skill list.
     generate_prompt_section = function() {
-      skills <- self$list_skills()
-      
-      if (nrow(skills) == 0) {
-        return("")
-      }
-      
-      lines <- c(
-        "## Available Skills",
-        "",
-        "The following skills are available.",
-        "You must proactively choose and use a relevant skill when the user's task matches a skill description, even if the user does not know the skill name or never mentions skills explicitly.",
-        "When a request involves a recognizable domain such as PDFs, OCR, files, reports, APIs, data analysis, or document handling, inspect likely matching skills before answering from memory.",
-        "Use `load_skill` to read the chosen skill before acting. Then use `read_skill_resource` or `execute_skill_script` when the skill instructions call for them.",
-        "If the user is asking to add a reusable new capability, teach the assistant a workflow, or an obvious repeated task is missing from the skill set, look for a skill-creation capability such as `skill-creator` and use it instead of only improvising a one-off answer.",
-        ""
-      )
-      
-      for (i in seq_len(nrow(skills))) {
-        extras <- character(0)
-        if (nzchar(skills$aliases[i] %||% "")) {
-          extras <- c(extras, paste0("Aliases: ", skills$aliases[i]))
-        }
-        if (nzchar(skills$when_to_use[i] %||% "")) {
-          extras <- c(extras, paste0("When to use: ", skills$when_to_use[i]))
-        }
-        if (nzchar(skills$paths[i] %||% "")) {
-          extras <- c(extras, paste0("Paths: ", skills$paths[i]))
-        }
-        suffix <- if (length(extras) > 0) paste0(" ", paste(extras, collapse = " ")) else ""
-        lines <- c(lines, paste0("- **", skills$name[i], "**: ", skills$description[i], suffix))
-      }
-      
-      paste(lines, collapse = "\n")
+      render_skill_summaries(self$list_skills())
     },
     
     #' @description
@@ -481,6 +467,40 @@ SkillRegistry <- R6::R6Class(
   private = list(
     .skills = NULL,
     .roots = NULL,
+    .search_index = NULL,
+
+    # Search each distinct term once. Use the original scorer for every
+    # possible hit, including ties, aliases, stop lengths and substrings.
+    query_candidates = function(query) {
+      query <- as.character(query %||% "")
+      query <- tolower(trimws(paste(query[!is.na(query)], collapse = " ")))
+      if (!nzchar(query)) return(character())
+      fields <- lapply(private$.skills, function(skill) {
+        list(labels = c(skill$name, skill$aliases), description = skill$description %||% "",
+             usage = skill$when_to_use %||% "")
+      })
+      index <- private$.search_index
+      # Skill fields are mutable, even in between scans and refreshes.
+      if (!identical(fields, index$fields)) {
+        sources <- vapply(fields, function(f) {
+          parts <- as.character(c(f$description, f$usage))
+          paste(parts[!is.na(parts)], collapse = " ")
+        }, "")
+        words <- regmatches(sources, gregexpr(skill_term_pattern, sources, perl = TRUE))
+        groups <- Map(function(f, w) {
+          labels <- trimws(as.character(f$labels))
+          labels <- labels[!is.na(labels) & nzchar(labels)]
+          c(labels, w)
+        }, fields, words)
+        terms <- tolower(unlist(groups, use.names = FALSE))
+        keys <- unique(terms)
+        index <- list(fields = fields, keys = keys, lookup = match(terms, keys),
+                      owners = rep.int(names(fields), lengths(groups)))
+        private$.search_index <- index
+      }
+      hits <- vapply(index$keys, function(key) grepl(key, query, fixed = TRUE), TRUE)
+      unique(index$owners[hits[index$lookup]])
+    },
 
     remember_root = function(path, recursive = FALSE) {
       path <- normalizePath(path, winslash = "/", mustWork = FALSE)
@@ -503,25 +523,31 @@ SkillRegistry <- R6::R6Class(
     },
 
     extract_terms = function(text, max_chars = 16L) {
-      if (is.null(text) || !nzchar(trimws(text))) {
+      if (is.null(text) || !length(text)) {
+        return(character(0))
+      }
+      text <- as.character(text)
+      text <- paste(text[!is.na(text)], collapse = " ")
+      if (!nzchar(trimws(text))) {
         return(character(0))
       }
 
-      matches <- regmatches(text, gregexpr("[A-Za-z][A-Za-z0-9_-]{2,}|\\p{Han}{2,}", text, perl = TRUE))[[1]]
+      matches <- regmatches(text, gregexpr(skill_term_pattern, text, perl = TRUE))[[1]]
       matches <- unique(trimws(matches))
-      matches <- matches[nzchar(matches)]
+      matches <- matches[!is.na(matches) & nzchar(matches)]
       matches[nchar(matches) <= max_chars]
     },
 
     score_skill = function(skill, query = NULL, file_paths = character(0), cwd = NULL) {
       score <- 0
       matched_by <- character(0)
-      query_norm <- tolower(trimws(query %||% ""))
+      q_chr <- as.character(query %||% "")
+      query_norm <- tolower(trimws(paste(q_chr[!is.na(q_chr)], collapse = " ")))
 
       if (nzchar(query_norm)) {
-        terms <- unique(c(skill$name, skill$aliases %||% character(0)))
+        terms <- unique(as.character(c(skill$name, skill$aliases %||% character(0))))
         terms <- trimws(terms)
-        terms <- terms[nzchar(terms)]
+        terms <- terms[!is.na(terms) & nzchar(terms)]
 
         for (term in terms) {
           term_norm <- tolower(term)
@@ -605,4 +631,41 @@ create_skill_registry <- function(path, recursive = FALSE) {
 #' @export
 scan_skills <- function(path, recursive = FALSE) {
   create_skill_registry(path, recursive = recursive)
+}
+
+skill_term_pattern <- "[A-Za-z][A-Za-z0-9_-]{2,}|\\p{Han}{2,}"
+
+# Share the same instructions with a selected catalog.
+render_skill_summaries <- function(skills) {
+  if (nrow(skills) == 0) {
+    return("")
+  }
+
+  lines <- c(
+    "## Available Skills",
+    "",
+    "The following skills are available.",
+    "You must proactively choose and use a relevant skill when the user's task matches a skill description, even if the user does not know the skill name or never mentions skills explicitly.",
+    "When a request involves a recognizable domain such as PDFs, OCR, files, reports, APIs, data analysis, or document handling, inspect likely matching skills before answering from memory.",
+    "Use `load_skill` to read the chosen skill before acting. Then use `read_skill_resource` or `execute_skill_script` when the skill instructions call for them.",
+    "If the user is asking to add a reusable new capability, teach the assistant a workflow, or an obvious repeated task is missing from the skill set, look for a skill-creation capability such as `skill-creator` and use it instead of only improvising a one-off answer.",
+    ""
+  )
+
+  for (i in seq_len(nrow(skills))) {
+    extras <- character(0)
+    if (nzchar(skills$aliases[i] %||% "")) {
+      extras <- c(extras, paste0("Aliases: ", skills$aliases[i]))
+    }
+    if (nzchar(skills$when_to_use[i] %||% "")) {
+      extras <- c(extras, paste0("When to use: ", skills$when_to_use[i]))
+    }
+    if (nzchar(skills$paths[i] %||% "")) {
+      extras <- c(extras, paste0("Paths: ", skills$paths[i]))
+    }
+    suffix <- if (length(extras) > 0) paste0(" ", paste(extras, collapse = " ")) else ""
+    lines <- c(lines, paste0("- **", skills$name[i], "**: ", skills$description[i], suffix))
+  }
+
+  paste(lines, collapse = "\n")
 }

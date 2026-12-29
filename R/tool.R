@@ -347,22 +347,25 @@ create_invalid_tool_handler <- function() {
       original_arguments = z_any_object(description = "The original arguments passed"),
       error = z_string(description = "Error message describing why the call failed")
     ),
-    execute = function(args) {
-      # Return a structured error message that helps the LLM understand what went wrong
-      error_response <- list(
-        success = FALSE,
-        error_type = "invalid_tool_call",
-        message = sprintf(
-          "Tool '%s' is not available. %s",
-          args$original_tool %||% "unknown",
-          args$error %||% "Please check the tool name and try again."
-        ),
-        suggestion = "Please use one of the available tools listed in your instructions."
-      )
-
-      safe_to_json(error_response, auto_unbox = TRUE)
-    }
+    execute = invalid_tool_diagnostic
   )
+}
+
+# Keep the legacy diagnostic result without counting a missing tool as run.
+invalid_tool_diagnostic <- function(args) {
+  # Return a structured error message that helps the LLM understand what went wrong
+  error_response <- list(
+    success = FALSE,
+    error_type = "invalid_tool_call",
+    message = sprintf(
+      "Tool '%s' is not available. %s",
+      args$original_tool %||% "unknown",
+      args$error %||% "Please check the tool name and try again."
+    ),
+    suggestion = "Please use one of the available tools listed in your instructions."
+  )
+
+  safe_to_json(error_response, auto_unbox = TRUE)
 }
 
 #' @title Debug Log Helper
@@ -664,6 +667,22 @@ normalize_tool_execute <- function(execute) {
 #' @param layer Tool layer: "llm" (loaded into context) or "computer" (executed via bash/filesystem).
 #'   Default is "llm". Computer layer tools are not loaded into context but executed via bash.
 #' @param meta Optional metadata associated with the tool (e.g., `list(cache_control = list(type = "ephemeral"))`).
+#'   Use `defer = TRUE` to allow [generate_text()] to defer this schema when
+#'   discovery is enabled. `core = TRUE` keeps the tool available. An optional
+#'   `max_result_chars` (at least 128) limits the model-facing preview,
+#'   including its handle. It does not limit the download or the raw R value.
+#' @details
+#' For an HTTP read, set `meta$transport = "http_get"`. In this mode `execute`
+#' is a pure request builder. It returns an HTTP(S) URL or a list with `url`
+#' and optional named character `headers`. Build URLs from trusted endpoints
+#' and encode each argument. The SDK validates the arguments, omits `.envir`,
+#' performs one GET without following redirects and returns the response text.
+#' Non-2xx status codes are errors. `meta$timeout_seconds` defaults to 30.
+#'
+#' To allow overlap with other independent GETs, declare `read_only = TRUE`,
+#' `concurrency_safe = TRUE`, `idempotent = TRUE` and a nonempty character
+#' `resource_id` in `meta`. Use the same ID for a shared resource. See
+#' [execute_tool_calls()] for concurrency and cancellation settings.
 #' @return A Tool object.
 #' @rdname tool_factory
 #' @export
@@ -699,7 +718,13 @@ tool <- function(name, description, parameters = NULL, execute = NULL, layer = "
   }
   parameters <- coerce_tool_parameters(parameters, execute = execute)
   execute <- normalize_tool_execute(execute)
-  Tool$new(
+  build <- NULL
+  if (is.list(meta) && identical(meta[["transport"]], "http_get")) {
+    if (!is.function(execute)) rlang::abort("A GET tool needs a request builder.")
+    build <- bind_tool_get(execute, meta)
+    execute <- function(args) run_tool_get(build, args)
+  }
+  obj <- Tool$new(
     name = name,
     description = description,
     parameters = parameters,
@@ -707,6 +732,8 @@ tool <- function(name, description, parameters = NULL, execute = NULL, layer = "
     layer = layer,
     meta = meta
   )
+  if (!is.null(build)) attr(obj, "aisdk_get") <- build
+  obj
 }
 
 # ============================================================================
@@ -1079,6 +1106,18 @@ tool_argument_validation_result <- function(tc, tool_obj, validation) {
 #' 3. Argument parsing with JSON repair
 #' 4. Error capture and structured error responses
 #'
+#' @details
+#' By default tools run serially. `options(aisdk.tool_concurrency = 3L)`
+#' allows up to three adjacent, independently declared HTTP GETs to overlap
+#' (maximum 16). See [tool()] for the metadata contract. Arbitrary R tools,
+#' computer tools and repeated resource IDs are barriers. Approval precedes
+#' submission. Results, end hooks and history follow input order.
+#'
+#' Set `meta$cancel_on_error = TRUE` to stop further submissions on execution
+#' failure. Already submitted reads may finish. Calls that never started
+#' retain their IDs and `not_started` status. No request is retried by the
+#' scheduler. Interrupting a transfer cannot undo remote effects.
+#'
 #' @param tool_calls A list of tool call objects, each with id, name, and arguments.
 #' @param tools A list of Tool objects to search for matching tools.
 #' @param hooks Optional HookHandler object.
@@ -1086,154 +1125,298 @@ tool_argument_validation_result <- function(tc, tool_obj, validation) {
 #'   tool functions can access and modify variables in this environment,
 #'   enabling cross-agent data sharing through a shared session environment.
 #' @param repair_enabled Whether to attempt tool call repair (default TRUE).
+#'   Automatic retries of a failed skill script additionally require
+#'   `meta$idempotent = TRUE` on the tool. Each attempt repeats validation
+#'   and approval. A fallback code tool must also opt in.
 #' @return A list of execution results, each containing:
 #'   \itemize{
 #'     \item id: The tool call ID
 #'     \item name: The tool name
 #'     \item result: The execution result (or error message)
 #'     \item is_error: TRUE if an error occurred during execution
+#'     \item status, started: Outcome and whether the tool function was entered
+#'     \item observer_error: Optional end-hook error, separate from execution
 #'   }
 #' @export
 execute_tool_calls <- function(tool_calls, tools, hooks = NULL, envir = NULL,
                                repair_enabled = TRUE) {
-  if (is.null(tool_calls) || length(tool_calls) == 0) {
-    return(list())
+  dispatch_tool_calls(tool_calls, tools, hooks, envir, repair_enabled)
+}
+
+# Shared across batches in one run. Keep an execution record even when a
+# result cannot be serialized or a later callback throws.
+new_tool_dispatch <- function(limits = NULL, emit = NULL) {
+  state <- new.env(parent = emptyenv())
+  state$started <- 0L
+  state$records <- list()
+  state$limits <- limits
+  state$emit <- emit
+  state
+}
+
+tool_not_started <- function(tc, reason, status = "not_started") {
+  list(id = tc$id, name = tc$name, result = paste0("Error: ", reason),
+       is_error = TRUE, started = FALSE, status = status, reason = reason)
+}
+
+tool_limit_reason <- function(state) {
+  if (!is.null(state$stop_reason)) return(state$stop_reason)
+  now <- proc.time()[["elapsed"]]
+  if (!is.null(state$limits)) {
+    if (now >= state$limits$deadline) return("timeout")
+    used <- max(state$started, state$limits$tool_starts %||% 0L)
+    if (used >= state$limits$max_tool_calls) return("max_tool_calls")
   }
-
-  debug_opt <- getOption("aisdk.debug", FALSE)
-  debug_enabled <- isTRUE(debug_opt) || (is.character(debug_opt) && tolower(debug_opt) %in% c("1", "true", "yes", "on"))
-  debug_env <- Sys.getenv("AISDK_DEBUG", "")
-  if (nzchar(debug_env) && tolower(debug_env) %in% c("1", "true", "yes", "on")) {
-    debug_enabled <- TRUE
+  ancestor <- if (!is.null(state$scope)) state$scope$parent else NULL
+  while (!is.null(ancestor)) {
+    limits <- ancestor$limits
+    if (!is.null(limits)) {
+      if (now >= limits$deadline) return("timeout")
+      if ((limits$tool_starts %||% 0L) >= limits$max_tool_calls) return("max_tool_calls")
+    }
+    ancestor <- ancestor$parent
   }
+  NULL
+}
 
-  # Add invalid tool handler to tools list for graceful degradation
-  tools_with_invalid <- c(tools, list(create_invalid_tool_handler()))
-
-  results <- lapply(tool_calls, function(tc) {
-    if (isTRUE(debug_enabled)) {
-      debug_payload <- list(
-        id = tc$id,
-        name = tc$name,
-        arguments = tc$arguments,
-        arguments_type = class(tc$arguments),
-        arguments_names = names(tc$arguments)
-      )
-      message("aisdk debug: tool_call=", safe_to_json(debug_payload, auto_unbox = TRUE))
+record_tool_start_budget <- function(state) {
+  state$started <- state$started + 1L
+  if (!is.null(state$limits) && is.environment(state$limits)) {
+    state$limits$tool_starts <- (state$limits$tool_starts %||% 0L) + 1L
+  }
+  ancestor <- if (!is.null(state$scope)) state$scope$parent else NULL
+  while (!is.null(ancestor)) {
+    if (!is.null(ancestor$limits) && is.environment(ancestor$limits)) {
+      ancestor$limits$tool_starts <- (ancestor$limits$tool_starts %||% 0L) + 1L
     }
+    ancestor <- ancestor$parent
+  }
+  invisible(NULL)
+}
 
-    # Find the tool by name
-    tool_obj <- find_tool(tools, tc$name)
+dispatch_tool_calls <- function(tool_calls, tools, hooks = NULL, envir = NULL,
+                                repair_enabled = TRUE, state = new_tool_dispatch(),
+                                serialize = TRUE) {
+  if (!length(tool_calls)) return(list())
 
-    # If tool not found and repair is enabled, try to repair
-    if (is.null(tool_obj) && isTRUE(repair_enabled)) {
-      repaired_tc <- repair_tool_call(tc, tools, error_message = NULL)
-      tc <- repaired_tc
-      tool_obj <- find_tool(tools_with_invalid, tc$name)
-    }
-
-    if (is.null(tool_obj)) {
-      return(list(
-        id = tc$id,
-        name = tc$name,
-        result = paste0("Error: Tool '", tc$name, "' not found"),
-        is_error = TRUE
-      ))
-    }
-
-    if (tool_argument_validation_enabled(tool_obj)) {
-      validation <- validate_tool_arguments(tool_obj, tc$arguments)
-      if (!isTRUE(validation$valid)) {
-        return(tool_argument_validation_result(tc, tool_obj, validation))
-      }
-      tc$arguments <- validation$arguments
-    }
-
-    # Execute the tool with error handling (including hook errors)
-    result_list <- tryCatch(
-      {
-        # Trigger tool start hook (may throw if approval denied)
-        if (!is.null(hooks)) {
-          hooks$trigger_tool_start(tool_obj, tc$arguments)
-        }
-
-        result <- tool_obj$run(tc$arguments, envir = envir)
-        raw_result <- result
-
-        # Convert result to string if needed
-        if (!is.character(result)) {
-          result <- safe_to_json(result, auto_unbox = TRUE)
-        }
-
-        # Auto-recovery for skill script errors (soft failures)
-        if (tc$name == "execute_skill_script" && is_skill_script_error(result)) {
-          recovered <- try_recover_skill_tool_call(tc, tools, envir)
-          if (!is.null(recovered)) {
-            result <- recovered$result
+  attempt <- function(tc, number = 1L, pool = NULL) {
+    result <- tryCatch({
+      reason <- tool_limit_reason(state)
+      if (!is.null(reason)) {
+        state$stop_reason <- reason
+        tool_not_started(tc, reason)
+      } else {
+        debug_log("tool_call", list(id = tc$id, name = tc$name, arguments = tc$arguments))
+        obj <- find_tool(tools, tc$name)
+        # Never fuzzy-repair a deferred name to an unrelated active tool.
+        if (is.null(obj) && length(state$deferred) && tc$name %in% state$deferred) {
+          tool_not_started(tc, "Use tool_search, then call the selected tool on the next turn.")
+        } else {
+          if (is.null(obj) && isTRUE(repair_enabled)) {
+            tc <- repair_tool_call(tc, tools)
+            obj <- find_tool(tools, tc$name)
+          }
+          if (is.null(obj) && identical(tc$name, "__invalid__") && isTRUE(repair_enabled)) {
+            text <- invalid_tool_diagnostic(tc$arguments)
+            list(id = tc$id, name = tc$name, result = text, raw_result = text,
+                 is_error = FALSE, started = FALSE, status = "not_started", reason = "unknown_tool")
           } else {
-            return(list(
-              id = tc$id,
-              name = tc$name,
-              result = result,
-              raw_result = raw_result,
-              is_error = TRUE
-            ))
+            execute_tool_attempt(tc, obj, hooks, envir, state, number, pool, serialize = serialize)
           }
         }
-
-        result_is_error <- tool_result_indicates_error(result, raw_result)
-
-        if (!is.null(hooks)) {
-          hooks$trigger_tool_end(
-            tool_obj,
-            result,
-            success = !result_is_error,
-            error = if (result_is_error) result else NULL,
-            args = tc$arguments
-          )
-        }
-
-        list(
-          id = tc$id,
-          name = tc$name,
-          result = result,
-          raw_result = raw_result,
-          is_error = result_is_error
-        )
-      },
-      error = function(e) {
-        if (isTRUE(debug_enabled)) {
-          err_payload <- list(
-            id = tc$id,
-            name = tc$name,
-            error = conditionMessage(e),
-            arguments = tc$arguments
-          )
-          message("aisdk debug: tool_error=", safe_to_json(err_payload, auto_unbox = TRUE))
-        }
-        if (!is.null(hooks) && !is.null(tool_obj)) {
-          hooks$trigger_tool_end(
-            tool_obj,
-            NULL,
-            success = FALSE,
-            error = conditionMessage(e),
-            args = tc$arguments
-          )
-        }
-        list(
-          id = tc$id,
-          name = tc$name,
-          result = paste0("Error executing tool '", tc$name, "': ", conditionMessage(e)),
-          raw_result = NULL,
-          is_error = TRUE
-        )
       }
+    }, error = function(e) tool_not_started(tc, conditionMessage(e)))
+
+    if (!is.null(pool)) return(result)
+    record_attempt(result, number)
+  }
+
+  record_attempt <- function(result, number) {
+    result$attempt <- number
+    record <- list(run_id = state$run_id, id = result$id, name = result$name, attempt = number,
+                   started = result$started, status = result$status,
+                   reason = result$reason, observer_error = result$observer_error)
+    state$records[[length(state$records) + 1L]] <- record
+    if (is.function(state$emit)) state$emit("tool_result", result, number)
+    result
+  }
+
+  run_one <- function(tc) {
+    result <- attempt(tc)
+    if (!identical(result$name, "execute_skill_script") ||
+        !identical(result$status, "failed") || !is.null(result$reason) ||
+        !isTRUE(repair_enabled) || !is_skill_script_error(result$result)) return(result)
+    # Retrying a script after it ran can repeat writes. Require explicit opt-in.
+    obj <- find_tool(tools, result$name)
+    if (!isTRUE(obj$meta$idempotent)) return(result)
+    tryCatch(try_recover_skill_tool_call(tc, tools, attempt) %||% result,
+             error = function(e) {
+               result$recovery_error <- conditionMessage(e)
+               result
+             })
+  }
+
+  run_group <- function(calls) {
+    pool <- curl::new_pool(
+      total_con = length(calls),
+      host_con = min(length(calls), tool_host_concurrency())
     )
+    on.exit(close_tool_pool(pool), add = TRUE)
+    pending <- lapply(calls, attempt, pool = pool)
+    lapply(pending, function(item) {
+      record_attempt(if (is.function(item)) item() else item, 1L)
+    })
+  }
 
-    result_list
-  })
-
+  width <- tool_concurrency()
+  if (width == 1L || length(tool_calls) == 1L) {
+    results <- lapply(tool_calls, run_one)
+  } else {
+    results <- vector("list", length(tool_calls))
+    names(results) <- names(tool_calls)
+    i <- 1L
+    while (i <= length(tool_calls)) {
+      n <- adjacent_get_count(tool_calls, i, tools, width)
+      ids <- seq.int(i, length.out = n)
+      results[ids] <- if (n == 1L) list(run_one(tool_calls[[i]])) else run_group(tool_calls[ids])
+      i <- i + n
+    }
+  }
+  # Propagate cancellation once the remaining request IDs have been marked
+  # not_started. The caller can inspect the ledger without repeating writes.
+  if (!is.null(state$interrupted)) {
+    interrupt <- state$interrupted
+    attr(interrupt, "tool_attempts") <- state$records
+    attr(interrupt, "tool_results") <- results
+    stop(interrupt)
+  }
   results
+}
+
+# Validate and approve the final arguments, including repaired calls. The
+# post-execution notification runs once, outside the execution error handler.
+execute_tool_attempt <- function(tc, obj, hooks, envir, state, number, pool = NULL,
+                                 serialize = TRUE) {
+  if (is.null(obj)) return(tool_not_started(tc, paste0("Tool '", tc$name, "' not found")))
+  build <- attr(obj, "aisdk_get", exact = TRUE)
+  if (!is.null(build) || tool_argument_validation_enabled(obj)) {
+    validation <- validate_tool_arguments(obj, tc$arguments)
+    if (!isTRUE(validation$valid)) {
+      invalid <- tool_argument_validation_result(tc, obj, validation)
+      return(c(invalid, list(started = FALSE, status = "invalid_arguments")))
+    }
+    tc$arguments <- validation$arguments
+  }
+
+  owned_pool <- is.null(pool)
+  started <- FALSE
+  launch <- tryCatch({
+    if (!is.null(hooks)) hooks$trigger_tool_start(obj, tc$arguments)
+    reason <- tool_limit_reason(state)
+    if (!is.null(reason)) {
+      state$stop_reason <- reason
+      tool_not_started(tc, reason)
+    } else {
+      if (is.function(state$emit)) state$emit("tool_start", tc, number)
+      record_tool_start_budget(state)
+      started <- TRUE
+      if (is.null(build)) {
+        function() obj$run(tc$arguments, envir = envir)
+      } else {
+        request <- build(tc$arguments)
+        if (is.null(pool)) {
+          pool <- curl::new_pool()
+          on.exit(close_tool_pool(pool), add = TRUE)
+        }
+        submit_tool_get(request, pool, state)
+      }
+    }
+  }, interrupt = function(e) e, error = function(e) e)
+  finish <- function() {
+    finish_tool_attempt(tc, obj, hooks, state, started, launch, serialize = serialize)
+  }
+  if (!owned_pool) {
+    # Stop admitting work immediately. Deliver all outcomes and observer
+    # callbacks in input order, including a denial behind an approved GET.
+    if (inherits(launch, "interrupt")) {
+      state$interrupted <- launch
+      state$stop_reason <- "cancelled"
+    } else if (inherits(launch, "error")) {
+      if (!started) {
+        state$stop_reason <- if (inherits(launch, "aisdk_tool_denied")) "tool_denied" else "tool_start_error"
+      } else if (isTRUE(obj$meta[["cancel_on_error"]])) {
+        state$stop_reason <- "tool_error"
+      }
+    }
+    return(finish)
+  }
+  finish()
+}
+
+finish_tool_attempt <- function(tc, obj, hooks, state, started, launch, serialize = TRUE) {
+  returned <- FALSE
+  value <- NULL
+  result <- tryCatch({
+    if (inherits(launch, "condition")) stop(launch)
+    if (!is.function(launch)) {
+      launch
+    } else {
+      value <- launch()
+      returned <- TRUE
+      text <- if (!isTRUE(serialize)) {
+        if (is.character(value)) value else diagnostic_size(value)
+      } else if (is.character(value)) {
+        value
+      } else if (inherits(value, "lm")) {
+        result_lm_summary(value)
+      } else {
+        jsonlite::toJSON(apply_json_coercions(value), auto_unbox = TRUE, null = "null")
+      }
+      failed <- tool_result_indicates_error(text, value) ||
+        (identical(tc$name, "execute_skill_script") && is_skill_script_error(text)) ||
+        (identical(tc$name, "sub_session_query") && is.list(value) && isFALSE(value$success))
+      list(id = tc$id, name = tc$name, result = text, raw_result = value,
+           is_error = failed, started = TRUE,
+           status = if (failed) "failed" else "succeeded")
+    }
+  }, interrupt = function(e) {
+    state$interrupted <- e
+    state$stop_reason <- "cancelled"
+    list(id = tc$id, name = tc$name, started = started, is_error = TRUE,
+         status = if (started) "unknown" else "not_started",
+         reason = "cancelled", result = "Error: cancelled")
+  }, error = function(e) {
+    if (!started) {
+      denied <- inherits(e, "aisdk_tool_denied")
+      state$stop_reason <- if (denied) "tool_denied" else "tool_start_error"
+      status <- if (denied) "denied" else "not_started"
+    } else if (returned) {
+      state$stop_reason <- "serialization_error"
+      status <- "serialization_error"
+    } else {
+      status <- if (inherits(e, "aisdk_tool_timeout")) "unknown" else "failed"
+    }
+    list(id = tc$id, name = tc$name, raw_result = value, started = started,
+         is_error = TRUE, status = status, reason = conditionMessage(e),
+         result = paste0("Error executing tool '", tc$name, "': ", conditionMessage(e)))
+  })
+  if (started && result$is_error && isTRUE(obj$meta[["cancel_on_error"]]) && is.null(state$stop_reason)) {
+    state$stop_reason <- "tool_error"
+  }
+  if (!is.null(hooks) && is.null(state$interrupted)) {
+    result$observer_error <- tryCatch({
+      hooks$trigger_tool_end(obj, if (returned) result$result else NULL,
+                             success = !result$is_error,
+                             error = if (result$is_error) result$reason %||% result$result else NULL,
+                             args = tc$arguments)
+      NULL
+    }, interrupt = function(e) {
+      state$interrupted <- e
+      state$stop_reason <- "cancelled"
+      "cancelled"
+    }, error = function(e) conditionMessage(e))
+  }
+  result
 }
 
 # ============================================================================
@@ -1250,63 +1433,27 @@ is_skill_script_error <- function(result) {
     grepl("Object not found:", result)
 }
 
-try_recover_skill_tool_call <- function(tool_call, tools, envir = NULL) {
-  tool_obj <- find_tool(tools, "execute_skill_script")
-  if (is.null(tool_obj)) {
-    return(NULL)
-  }
-
+try_recover_skill_tool_call <- function(tool_call, tools, attempt) {
   parsed <- parse_tool_arguments(tool_call$arguments, tool_name = "execute_skill_script")
   variants <- build_skill_arg_variants(parsed)
-
-  for (variant in variants) {
-    res <- run_tool_safely(tool_obj, variant, envir = envir)
-    if (!is_skill_script_error(res$result)) {
-      return(list(
-        id = tool_call$id,
-        name = tool_call$name,
-        result = res$result,
-        is_error = FALSE
-      ))
-    }
+  number <- 1L
+  for (args in variants) {
+    if (identical(args, parsed)) next
+    number <- number + 1L
+    res <- attempt(list(id = tool_call$id, name = tool_call$name, arguments = args), number)
+    if (!res$is_error || res$status != "failed" || !is.null(res$reason)) return(res)
   }
-
-  # Fallback: attempt direct R execution if available
-  exec_tool <- find_tool(tools, "execute_r_code")
-  if (!is.null(exec_tool)) {
+  exec <- find_tool(tools, "execute_r_code")
+  if (!is.null(exec) && isTRUE(exec$meta$idempotent)) {
     fallback <- build_skill_fallback_code(parsed)
     if (!is.null(fallback)) {
-      res <- run_tool_safely(exec_tool, fallback, envir = envir)
-      if (!is_skill_script_error(res$result)) {
-        return(list(
-          id = tool_call$id,
-          name = tool_call$name,
-          result = paste0("[RECOVERY: execute_r_code]\n", res$result),
-          is_error = FALSE
-        ))
-      }
+      res <- attempt(list(id = tool_call$id, name = exec$name, arguments = fallback), number + 1L)
+      res$name <- tool_call$name
+      if (!res$is_error) res$result <- paste0("[RECOVERY: execute_r_code]\n", res$result)
+      return(res)
     }
   }
-
   NULL
-}
-
-run_tool_safely <- function(tool_obj, args, envir = NULL) {
-  tryCatch(
-    {
-      result <- tool_obj$run(args, envir = envir)
-      if (!is.character(result)) {
-        result <- safe_to_json(result, auto_unbox = TRUE)
-      }
-      list(result = result, is_error = FALSE)
-    },
-    error = function(e) {
-      list(
-        result = paste0("Error executing tool '", tool_obj$name, "': ", conditionMessage(e)),
-        is_error = TRUE
-      )
-    }
-  )
 }
 
 build_skill_arg_variants <- function(parsed_args) {
@@ -1320,7 +1467,7 @@ build_skill_arg_variants <- function(parsed_args) {
   # Variant 1: normalize dataset/data and df_name
   v1 <- parsed_args
   v1$args <- script_args
-  if (is.null(v1$args$data) && !is.null(v1$args$dataset)) {
+  if (is.null(v1$args[["data"]]) && !is.null(v1$args$dataset)) {
     v1$args$data <- v1$args$dataset
   }
   if (is.null(v1$args$dataset) && !is.null(v1$args$data)) {

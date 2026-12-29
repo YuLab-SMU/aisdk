@@ -21,4 +21,7 @@ events additionally carry \code{model}, \code{provider}, \code{usage}, \code{res
 \code{latency_ms}, and \code{stream}. The sink is the seam for external observability
 (e.g. mapping onto OpenTelemetry GenAI spans) and receives events even for
 individual steps of a multi-step run, which the once-per-call hooks do not.
+Model and tool content is summarized by size by default. Enable
+\code{options(aisdk.diagnostics.include_content = TRUE)} only when content
+previews are appropriate for the configured sink.
 }

@@ -894,3 +894,46 @@ test_that("abort_http_api_error falls back gracefully on a non-JSON body", {
   expect_equal(e$error_body, "upstream timeout")
   expect_null(e$error_type)
 })
+
+test_that("is_local_or_private_url classifies loopback, private, and intranet hosts accurately", {
+  f <- aisdk:::is_local_or_private_url
+  expect_true(f("http://127.0.0.1:3425/v1/chat/completions"))
+  expect_true(f("http://localhost:8000/v1"))
+  expect_true(f("http://[::1]:11434/v1"))
+  expect_true(f("http://10.0.0.5:8080/v1"))
+  expect_true(f("http://172.16.4.12:8000/v1"))
+  expect_true(f("http://172.31.255.1:8000/v1"))
+  expect_true(f("http://192.168.1.50:8000/v1"))
+  expect_true(f("http://169.254.10.2:8000/v1"))
+  expect_true(f("http://gnode01:8000/v1"))
+  expect_true(f("http://llm.internal:8000/v1"))
+  expect_true(f("http://gateway.local/v1"))
+
+  expect_false(f("https://api.openai.com/v1"))
+  expect_false(f("https://example.test/v1"))
+  expect_false(f("http://172.32.0.1:8000/v1"))
+  expect_false(f("http://8.8.8.8/v1"))
+})
+
+test_that("preflight_internet skips has_internet check for local and private URLs even in abort mode", {
+  called <- 0L
+  testthat::local_mocked_bindings(
+    has_internet = function() {
+      called <<- called + 1L
+      FALSE
+    },
+    .package = "curl"
+  )
+  withr::with_envvar(
+    c(AISDK_SKIP_INTERNET_CHECK = NA, AISDK_PREFLIGHT_MODE = "abort"),
+    {
+      expect_silent(res1 <- aisdk:::preflight_internet("http://127.0.0.1:3425/v1/chat/completions"))
+      expect_silent(res2 <- aisdk:::preflight_internet("http://gnode01:8000/v1/chat/completions"))
+      expect_silent(res3 <- aisdk:::preflight_internet("http://192.168.1.20:8000/v1"))
+      expect_true(res1)
+      expect_true(res2)
+      expect_true(res3)
+      expect_equal(called, 0L)
+    }
+  )
+})
