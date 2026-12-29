@@ -171,9 +171,10 @@ allowed tool. Its successful, non-empty string result becomes the
 answer without another model call. Use only for tools whose entire
 text output is safe to disclose. Other outcomes block the task.}
 
-\item{\code{reserve_final_turn}}{If TRUE, after using tools reserve the final
-model call for an answer from existing evidence. Requires at least
-two turns and cannot be combined with \code{direct_tool}.}
+\item{\code{reserve_final_turn}}{If TRUE, show remaining calls to a tool-using
+worker and withhold tools on the last turn or once no starts remain.
+An over-budget batch still blocks the run. Requires at least two
+turns and cannot be combined with \code{direct_tool}.}
 }
 \if{html}{\out{</div>}}
 }

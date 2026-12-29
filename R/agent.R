@@ -171,9 +171,10 @@ Agent <- R6::R6Class(
     #'   allowed tool. Its successful, non-empty string result becomes the
     #'   answer without another model call. Use only for tools whose entire
     #'   text output is safe to disclose. Other outcomes block the task.
-    #' @param reserve_final_turn If TRUE, after using tools reserve the final
-    #'   model call for an answer from existing evidence. Requires at least
-    #'   two turns and cannot be combined with `direct_tool`.
+    #' @param reserve_final_turn If TRUE, show remaining calls to a tool-using
+    #'   worker and withhold tools on the last turn or once no starts remain.
+    #'   An over-budget batch still blocks the run. Requires at least two
+    #'   turns and cannot be combined with `direct_tool`.
     #' @return A generation result with task state and usage.
     run_isolated = function(task, allowed_tools = character(), max_turns = 3L,
                             max_tool_calls = 2L, max_tokens = 1024L, timeout = 60,

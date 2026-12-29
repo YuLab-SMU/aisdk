@@ -96,3 +96,33 @@ test_that("unavailable, incomplete or ambiguous judges fail even at permissive c
   expect_error(expect_no_hallucination("x", "x", judge("bad"), tolerance = 1), "valid, complete")
   expect_error(expect_llm_pass("x", "x", judge(ok), threshold = NA), "between")
 })
+
+test_that("remaining budgets are live, bounded and never accumulated in history", {
+  tool_obj <- tool("look", "Lookup", z_empty_object(), function() "seen",
+                   meta = list(delegatable = TRUE))
+  seen <- new.env()
+  seen$requests <- list()
+  reply <- function(params) {
+    seen$requests <- c(seen$requests, list(params))
+    if (is.null(params$tools)) return(list(text = "report", finish_reason = "stop"))
+    list(text = "", finish_reason = "tool_calls", tool_calls = list(
+      list(id = paste0("call", length(seen$requests)), name = "look", arguments = list())))
+  }
+  a <- create_agent("read", "Read", tools = list(tool_obj),
+                    model = MockModel$new(rep(list(reply), 4L)))
+  result <- a$run_isolated("read", "look", max_turns = 5L, max_tool_calls = 2L,
+                           reserve_final_turn = TRUE)
+  expect_identical(result$task_state$status, "completed")
+  expect_length(seen$requests, 3L)
+  notes <- vapply(seen$requests, function(x) tail(x$messages, 1L)[[1L]]$content, "")
+  expect_match(notes[1], "Model calls left = 5. Tool starts left = 2")
+  expect_match(notes[2], "Model calls left = 4. Tool starts left = 1")
+  expect_match(notes[3], "last turn")
+  expect_false(grepl("Remaining budget", as.character(jsonlite::toJSON(seen$requests[[3]]$messages))))
+  expect_identical(result$text, "report")
+  expect_length(result$tool_attempts, 2L)
+  restricted <- a$run_isolated("read", "look", max_turns = 4L, max_tool_calls = 0L,
+                               reserve_final_turn = TRUE)
+  expect_length(restricted$tool_attempts, 0L)
+  expect_null(seen$requests[[4]]$tools)
+})

@@ -984,17 +984,29 @@ run_agent_runtime <- function(model,
           break
         }
 
-        closing <- isTRUE(limits$reserve_final_turn) && length(all_tool_results) > 0L &&
-          (step + 1L >= limits$max_turns || length(scope$records) + 1L >= limits$max_model_calls)
+        closing <- FALSE
         request <- c(list(messages = messages), base_params)
-        if (closing) {
-          request$tools <- NULL
-          request$tool_choice <- NULL
-          request$messages <- c(messages, list(list(role = "user", content = paste(
-            "This is the last turn. No more tools are available.",
-            "Report the evidence obtained and explicitly identify any unfinished work.",
-            "Do not claim that unchecked results are verified."
-          ))))
+        if (isTRUE(limits$reserve_final_turn) && length(tools)) {
+          turns_left <- min(limits$max_turns - step, limits$max_model_calls - length(scope$records))
+          tools_left <- max(0, limits$max_tool_calls - max(dispatch$started, limits$tool_starts))
+          closing <- turns_left <= 1L || tools_left == 0L
+          if (closing) {
+            request$tools <- NULL
+            request$tool_choice <- NULL
+            note <- paste(
+              "This is the last turn. No more tools are available.",
+              "Report the evidence obtained and explicitly identify any unfinished work.",
+              "Do not claim that unchecked results are verified."
+            )
+          } else {
+            note <- sprintf(paste(
+              "Remaining budget including this turn. Model calls left = %d. Tool starts left = %d.",
+              "The last model call is for reporting only. Leave time to produce and check deliverables."
+            ), turns_left, tools_left)
+          }
+          # Keep only the current allowance on the outbound copy. Previous
+          # reminders must not accumulate or become part of the user's task.
+          request$messages <- c(messages, list(list(role = "user", content = note)))
         }
         params <- prepare_model_request(scope, model, request,
                                         "main", initial_messages_len)

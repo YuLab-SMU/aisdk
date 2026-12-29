@@ -60,10 +60,23 @@ Rscript --vanilla team.R --run
 
 The full grid has 42 phase results. For a focused experiment use, for
 example, `--cases batting null3 --models qwen --arms isolated reserved`.
-The reserved arm withholds tools on the last turn after tool use. Record
+The reserved arm shows the remaining budget and withholds tools on the
+last turn or when no tool starts remain. Record
 changes in `--turns` or `--max-tokens` separately. Run `transport.R` in
 fresh R sessions against both installed versions to check the same original
 JSON payloads without running any commands.
+
+The separate repair experiment starts from five observed failure cases in
+the original grid. It gives each worker the previous script, CSV and image
+when available, plus a short description of the check that failed. The
+correct values and unseen inputs stay outside the sandbox. These runs use
+14 turns, 8192 output tokens per call and a reserved final turn. On another
+grid, review the selected cases and the failure descriptions first.
+
+```sh
+python3 -B repair.py "$work/inputs" "$work/runs" "$work/repairs" --image "$IMAGE"
+python3 -B score.py "$work/inputs" "$work/repairs" "$work/repairs.csv"
+```
 
 ## Interpreting the evidence
 
