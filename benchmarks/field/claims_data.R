@@ -39,3 +39,18 @@ names(air)[1] <- "group"
 emit("b", "ozone", air, with(air, !(Day %% 7 == 1 & group != 9)))
 writeLines(c(R.version.string, vapply(c("nlme","carData","boot","ggplot2"),function(p)
   paste(p,packageVersion(p)),"")), file.path(out,"versions.txt"))
+
+# Keep the additional host-rendered trial distinct from the two model-written rounds.
+z <- datasets::sunspot.month
+sun <- data.frame(year = floor(as.numeric(time(z)) + 1e-6),
+                  month = as.integer(cycle(z)), activity = as.numeric(z))
+sun$group <- (sun$year - min(sun$year)) %/% 30 + 1
+emit("c", "solar", sun, with(sun, !(year %% 4 == 1 & month == 9)))
+
+runs <- as.data.frame(datasets::morley)
+names(runs)[1] <- "group"
+emit("c", "runs", runs, with(runs, !(Run %% 4 == 0 & Run > 10 & group != 2)))
+
+geyser <- as.data.frame(datasets::faithful)
+geyser$group <- geyser$waiting %/% 5 * 5
+emit("c", "geyser", geyser, with(geyser, waiting %% 5 != 4 & eruptions < 4.85))

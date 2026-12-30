@@ -95,6 +95,8 @@ def run_pair(config, pair):
         (target / "rules.txt").write_text(config.rules + "\n")
         if config.units:
             (target / "claims.txt").write_text(config.units[task] + "\n")
+            if config.host_report and arm == "isolated":
+                (target / "render.txt").write_text("host\n")
         (target / "question.txt").write_text(config.questions[task] + "\n")
         try:
             with box(config.image, "input.csv", data) as cid:
@@ -117,6 +119,8 @@ def main():
     p.add_argument("root", type=Path)
     p.add_argument("out", type=Path)
     p.add_argument("--image", required=True)
+    p.add_argument("--host-report", action="store_true",
+                   help="Separate experiment using a deterministic checked report in the isolated arm")
     p.add_argument("--base", type=Path, required=True)
     p.add_argument("--current", type=Path, required=True)
     p.add_argument("--workers", type=int, choices=(1, 2), default=2)
@@ -147,6 +151,15 @@ def main():
             "Same prompt and preview in each arm. Only isolated uses compact checked reporting, "
             "automatic tool closure, bounded recovery and claim verification. No access to the oracle."
         ]
+    if config.host_report:
+        if not bundle:
+            raise ValueError("Host reports require a claim suite")
+        rubric[-1] = (
+            "Use the same task and budget. The isolated arm renders the four statements on the "
+            "host from the submitted evidence and verifies each before release. No closing model "
+            "call or automatic model review of the chart. The CLI writes its own conclusion. "
+            "No hidden reference values reach either arm. Keep this system comparison separate."
+        )
     if selected != set(questions):
         raise ValueError("Expected one complete delivery suite")
     config.questions = questions
@@ -162,7 +175,7 @@ def main():
     for i, task in enumerate(questions):
         for j, model in enumerate(MODELS):
             order = ["cli","isolated"]
-            if (i+j+int(bundle is SUITES[-1])) % 2:
+            if (i+j+int(bundle is SUITES[1])) % 2:
                 order.reverse()
             pairs.append([f"{task}-{model}-{arm}" for arm in order])
     jobs = [job for pair in pairs for job in pair]
@@ -171,6 +184,7 @@ def main():
                     turns=9, calls=28, workers=config.workers, temperature=.7,
                     inputs={str(x.relative_to(config.root)): sha(x) for x in sorted(config.root.rglob("*.csv"))},
                     scripts={x:sha(config.out / x) for x in scripts})
+    manifest["host_report"] = config.host_report
     path = config.out / "manifest.json"
     path.write_text(json.dumps(manifest, indent=2) + "\n")
     print("Frozen", sha(path), flush=True)

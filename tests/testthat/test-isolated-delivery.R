@@ -263,3 +263,60 @@ test_that("a partial claim report never becomes checked output or repair input",
     expect_length(out$usage_records, 2L)
   }
 })
+
+test_that("trusted rendering closes a ready report without an inference or another tool", {
+  validate <- function(t) verify_claims(t, c(total = "3 observations."))
+  render <- function(evidence) paste("[total]", evidence)
+  x <- delivery_worker(list(delivery_action(), delivery_timeout))
+  snapshot <- function() if (x$writes > 0L) "3 observations."
+  result <- x$run(max_turns = 2L, checkpoint = snapshot, verify = validate, render_report = render)
+  expect_identical(result$text, "[total] 3 observations.")
+  expect_identical(result$task_state$status, "completed")
+  expect_identical(result$task_state$details$report_source, "host")
+  expect_identical(result$task_state$details$claim_audit$status, "supported")
+  expect_equal(result$task_state$budget$model_calls, 1L)
+  expect_length(result$usage_records, 1L)
+  expect_identical(x$writes, 1L)
+  expect_length(x$requests, 1L)
+  ready <- x$run(max_turns = 1L, checkpoint = snapshot, verify = validate, render_report = render)
+  expect_equal(ready$task_state$budget$model_calls, 0L)
+  expect_length(ready$usage_records, 0L)
+  expect_identical(ready$text, result$text)
+  expect_length(x$requests, 1L)
+  expect_identical(x$writes, 1L)
+})
+
+test_that("host rendering never bypasses claim verification or release checks", {
+  validate <- function(t) verify_claims(t, c(rate = "2 units."))
+  render <- function(evidence) "[rate] 2 units."
+  x <- delivery_worker(list(delivery_timeout))
+  x$evidence <- "snapshot"
+  expect_error(x$run(render_report = render), "checkpoint")
+  expect_error(x$run(checkpoint = x$read, verify = validate, render_report = render,
+                     repair_hint = "correct"), "repair_hint")
+  for (f in list(function(e) stop("private error"), function(e) NA_character_,
+                 function(e) c("two", "entries"), function(e) " ",
+                 function(e) "[rate] 2 units. An intervention caused this.")) {
+    bad <- x$run(checkpoint = x$read, verify = validate, render_report = f)
+    expect_identical(bad$task_state$status, "blocked")
+    expect_identical(bad$text, "")
+  }
+  for (verify in list(function(t) TRUE, function(t) stop("private"), function(t) NULL)) {
+    bad <- x$run(checkpoint = x$read, verify = verify, render_report = render)
+    expect_identical(bad$decision$reason, "verification_error")
+    expect_identical(bad$text, "")
+  }
+  hook <- create_hooks(on_generation_end = function(r) {
+    r$text <- paste(r$text, "Extra.")
+    r
+  })
+  changed <- x$run(checkpoint = x$read, verify = validate, render_report = render, hooks = hook)
+  expect_identical(changed$decision$reason, "revision_rejected")
+  expect_identical(changed$text, "")
+  stale <- x$run(checkpoint = x$read, verify = validate,
+                 render_report = function(e) { x$evidence <- "new"; render(e) })
+  expect_identical(stale$decision$reason, "checkpoint_changed")
+  expect_identical(stale$text, "")
+  expect_length(x$requests, 0)
+  expect_identical(x$writes, 0L)
+})

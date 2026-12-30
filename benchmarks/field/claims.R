@@ -27,3 +27,29 @@ claim_format <- function(unit) {
     "[scope] K of M observed groups qualify.",
     "[limit] Support is thinnest in group S (n=L).", sep = "\n")
 }
+
+# Render from the textual checkpoint only. The independent claim_checks()
+# verifier uses the native replay table and original input keys. Neither
+# function can inspect the scoring data.
+claim_report <- function(evidence, unit) {
+  lines <- strsplit(evidence, "\n", fixed = TRUE)[[1L]]
+  read_value <- function(prefix) {
+    s <- lines[startsWith(lines, prefix)]
+    stopifnot(length(s) == 1L)
+    trimws(substring(s, nchar(prefix) + 1L))
+  }
+  keys <- strsplit(read_value("Distinct input groups before filtering:"), " ", fixed = TRUE)[[1L]]
+  x <- jsonlite::fromJSON(read_value("Submitted rows in group,n,value order:"))
+  stopifnot(is.matrix(x), ncol(x) == 3L, nrow(x) >= 2L)
+  x <- x[order(x[,1]), , drop = FALSE]
+  first <- which.max(x[,3])
+  rest <- x[-first, , drop = FALSE]
+  runner <- rest[which.max(rest[,3]),]
+  least <- which.min(x[,2])
+  paste(sprintf("[peak] Group %d leads at %.2f %s (n=%d).",
+                x[first,1], x[first,3], unit, x[first,2]),
+        sprintf("[gap] Group %d trails by %.2f %s.", runner[1], x[first,3]-runner[3], unit),
+        sprintf("[scope] %d of %d observed groups qualify.", nrow(x), length(keys)),
+        sprintf("[limit] Support is thinnest in group %d (n=%d).", x[least,1], x[least,2]),
+        sep = "\n")
+}

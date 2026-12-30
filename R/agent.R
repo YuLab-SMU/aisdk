@@ -206,6 +206,14 @@ Agent <- R6::R6Class(
     #'   the checked checkpoint and current correction on tool-free report
     #'   calls. The host must supply self-contained evidence. Full local
     #'   history and accounting are retained. Requires `checkpoint`.
+    #' @param render_report Optional trusted, deterministic function of a
+    #'   completed checkpoint. Use when evidence fully determines the report.
+    #'   It returns a single report string without another model call. Use an
+    #'   independent `verify` returning [verify_claims()] to check all lines
+    #'   before publication. Both callbacks must be read-only. A missing or
+    #'   changed snapshot, invalid report or failed check blocks release.
+    #'   Incompatible with `repair_hint` and `compact_report = TRUE`. Leaves
+    #'   a model turn unused when the checkpoint is already available.
     #' @param recover If TRUE, allow one extra attempt at a failed stateless
     #'   model request within the original limits. Only before a tool starts
     #'   or once tools are disabled for reporting. No stream, tool action,
@@ -222,7 +230,8 @@ Agent <- R6::R6Class(
                             max_tool_calls = 2L, max_tokens = 1024L, timeout = 60,
                             hooks = NULL, direct_tool = NULL, reserve_final_turn = NULL,
                             verify = NULL, repair_hint = NULL, checkpoint = NULL,
-                            recover = FALSE, compact_report = FALSE) {
+                            recover = FALSE, compact_report = FALSE,
+                            render_report = NULL) {
       if (!is.character(task) || length(task) != 1L || is.na(task) || !nzchar(trimws(task))) {
         rlang::abort("Delegation requires a non-empty task.")
       }
@@ -258,6 +267,11 @@ Agent <- R6::R6Class(
           (isTRUE(compact_report) && is.null(checkpoint))) {
         rlang::abort("compact_report requires a boolean and a checkpoint when enabled.")
       }
+      if (!is.null(render_report) &&
+          (!is.function(render_report) || !is.function(checkpoint) ||
+           !is.null(repair_hint) || isTRUE(compact_report))) {
+        rlang::abort("render_report needs a function and checkpoint, without repair_hint or compact_report.")
+      }
       if (!isTRUE(recover) && !isFALSE(recover)) rlang::abort("recover must be TRUE or FALSE.")
       if (isTRUE(recover) && !is.null(direct_tool)) {
         rlang::abort("recover cannot be combined with direct_tool.")
@@ -286,7 +300,7 @@ Agent <- R6::R6Class(
                      strict_tools = TRUE, direct_tool = direct_tool,
                      reserve_final_turn = reserve_final_turn, automatic = automatic,
                      checkpoint = checkpoint, recover = recover, compact_report = compact_report,
-                     verify = verify, repair_hint = repair_hint,
+                     verify = verify, repair_hint = repair_hint, render_report = render_report,
                      max_tool_calls = max_tool_calls, tool_starts = 0L,
                      deadline = proc.time()[["elapsed"]] + timeout)
       session <- BoundedChatSession$new(limits, model = self$model)

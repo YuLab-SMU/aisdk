@@ -30,7 +30,21 @@ isolated_verify <- function(limits, text, evidence) {
   limits$claim_audit <- NULL
   if (inherits(verdict, "aisdk_claim_verdict")) {
     limits$claim_audit <- attr(verdict, "claim_audit", exact = TRUE)
+    if (is.function(limits$render_report)) {
+      audit <- limits$claim_audit
+      if (!is.data.frame(audit) || !nrow(audit) || length(audit$status) != nrow(audit) ||
+          (isTRUE(verdict) && !isTRUE(all(audit$status == "supported")))) return(NULL)
+    }
     return(isTRUE(verdict))
   }
+  if (is.function(limits$render_report)) return(NULL)
   verdict
+}
+
+isolated_render_report <- function(limits, evidence) {
+  text <- tryCatch(limits$render_report(evidence), error = function(e) NULL)
+  if (proc.time()[["elapsed"]] >= limits$deadline) isolated_block("timeout")
+  if (!is.character(text) || length(text) != 1L || is.na(text) ||
+      !nzchar(trimws(text)) || nchar(text) > 32768L) isolated_block("report_error")
+  text
 }

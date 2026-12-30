@@ -1010,6 +1010,26 @@ run_agent_runtime <- function(model,
             isolated_block("checkpoint_missing")
           }
         }
+        if (!is.null(evidence) && is.function(limits$render_report)) {
+          # A fully specified report needs no new inference. Never convert
+          # a rendering or validation failure into another tool opportunity.
+          closing <- TRUE
+          rendered <- isolated_render_report(limits, evidence)
+          accepted <- isolated_verify(limits, rendered, evidence)
+          if (proc.time()[["elapsed"]] >= limits$deadline) isolated_block("timeout")
+          trace <- run_trace_add(trace, "candidate_check", list(
+            step = step, passed = isTRUE(accepted), correction = FALSE,
+            source = "host", claims = limits$claim_audit
+          ))
+          if (!isTRUE(accepted)) {
+            isolated_block(if (identical(accepted, FALSE)) "verification_failed" else "verification_error")
+          }
+          limits$accepted_evidence <- evidence
+          result <- GenerateResult$new(text = rendered, finish_reason = "stop")
+          decision <- new_agent_decision("finalize", reason = "verified_host_report")
+          summarize <- FALSE
+          break
+        }
         if (!is.null(evidence)) {
           closing <- TRUE
           request$tools <- request$tool_choice <- NULL
@@ -1679,6 +1699,9 @@ run_agent_runtime <- function(model,
     task_state$details$checkpoint_used <- !is.null(evidence)
     task_state$details$checkpoint_feedback <- feedback_count
     task_state$details$compact_report <- !is.null(evidence) && isTRUE(limits$compact_report)
+    task_state$details$report_source <- if (!is.null(evidence)) {
+      if (is.function(limits$render_report)) "host" else "model"
+    }
     task_state$details$claim_audit <- limits$claim_audit
     task_state$details$request_retried <- retried_request
     task_state$details$corrected <- retried_answer

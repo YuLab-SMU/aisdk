@@ -36,7 +36,21 @@ SUITES = [
         "Within each monthly group form pairs of consecutive calendar days (Day difference "
         "exactly 1) with both Ozone readings present. Do not bridge gaps. For groups with "
         "at least 8 such pairs, report the pair count and the root mean squared difference "
-        "in Ozone between consecutive days, weighting each pair equally.", "ppb"))
+        "in Ozone between consecutive days, weighting each pair equally.", "ppb")),
+    dict(solar=(
+        "Compute the absolute gap in mean activity between months 1-6 and months 7-12 "
+        "in each year with all 12 months. In each group with 18 or more complete years, "
+        "report their count and the 90th percentile (R type 7) of their annual gaps.",
+        "sunspot units"),
+        runs=(
+        "Pair each Run from 1 to 10 with Run + 10 within the same group. Drop incomplete "
+        "pairs. In each group with at least 7 pairs, report their number and the root mean "
+        "square of the paired differences in Speed.", "speed units"),
+        geyser=(
+        "In each group, trim eruptions to the inclusive 10th to 90th percentiles (type 7) "
+        "of that group, retaining ties. For groups with at least 10 retained events, report "
+        "their number and the root mean squared deviation of retained eruptions from "
+        "their retained median.", "minutes"))
 ]
 
 TASKS = {name: spec for suite in SUITES for name, spec in suite.items()}
@@ -87,6 +101,22 @@ def compute(name, x):
         out = (z.Ozone_x - z.Ozone_y).pow(2).groupby(z.group).agg(["size","mean"])
         out["mean"] = np.sqrt(out["mean"])
         return out[out["size"] >= 8]
+    if name == "solar":
+        z = x.pivot(index=["group","year"], columns="month", values="activity").dropna()
+        v = abs(z.loc[:,1:6].mean(axis=1) - z.loc[:,7:12].mean(axis=1)).groupby(level=0)
+        out = pd.DataFrame(dict(size=v.size(), mean=v.quantile(.9)))
+        return out[out["size"] >= 18]
+    if name == "runs":
+        y = x[x.Run <= 10].merge(x.assign(Run=x.Run-10), on=["group","Run"])
+        v = (y.Speed_x - y.Speed_y).pow(2).groupby(y.group)
+        out = pd.DataFrame(dict(size=v.size(), mean=np.sqrt(v.mean())))
+        return out[out["size"] >= 7]
+    if name == "geyser":
+        g = x.groupby("group").eruptions
+        y = x[x.eruptions.between(g.transform("quantile",.1), g.transform("quantile",.9))]
+        v = (y.eruptions - y.groupby("group").eruptions.transform("median")).pow(2).groupby(y.group)
+        out = pd.DataFrame(dict(size=v.size(), mean=np.sqrt(v.mean())))
+        return out[out["size"] >= 10]
     raise ValueError(name)
 
 

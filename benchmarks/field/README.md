@@ -265,3 +265,25 @@ divide all known usage by full deliveries for the cost of producing one
 usable result. This experiment tests a controlled report format. It cannot
 establish support for unrestricted prose or isolate the effect of a single
 runtime change.
+
+### Separate trial with a host-rendered conclusion
+
+When every sentence follows from a stable table, the host can render the
+report without a closing model call. The additional `c` suite uses monthly
+sunspot activity, paired experimental runs and geyser observations. Compare
+the systems separately from the two rounds of model-written answers.
+
+```sh
+python3 -B delivery.py inputs/c run-c --image "$IMAGE" --base "$BASE" --current "$CURRENT" --workers 2 --host-report
+python3 -B run-c/delivery_score.py inputs/c run-c
+python3 -B run-c/delivery_review.py mask inputs/c run-c review-c
+# Complete the same blinded chart and statement review before joining.
+python3 -B run-c/delivery_review.py join inputs/c run-c review-c
+```
+
+The host renderer parses the visible checkpoint. A separate verifier uses
+the submitted table and original group keys. It cannot establish correctness
+of the submitted calculation. The independent scorer recomputes the target
+from raw observations after the run. The isolated worker receives no automatic
+model inspection of the final plot in this mode. Keep the same visual review
+and count all failures. Do not attribute host-rendered text to the model.

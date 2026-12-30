@@ -148,11 +148,18 @@ isolated <- function() {
     options$verify <- delivery_verify
     options$repair_hint <- "Within 80 words, report every leading group, its n, the value to two decimals with units and a limitation."
     if (claims) {
-      options$compact_report <- TRUE
+      render <- file.exists(file.path(path, "render.txt"))
+      options$compact_report <- !render
+      if (render) {
+        options$repair_hint <- NULL
+        options$render_report <- function(evidence) claim_report(evidence, unit)
+      }
       options$verify <- function(text) {
         verify_claims(text, claim_checks(log$table, observed, unit))
       }
-      options$repair_hint <- "Use the four line formats. Recompute from the full precision table."
+      if (!render) {
+        options$repair_hint <- "Use the four line formats. Recompute from the full precision table."
+      }
     }
     options$recover <- TRUE
   } else {

@@ -148,7 +148,8 @@ OS sandbox. Check \code{result$task_state$status} before using the text.
   repair_hint = NULL,
   checkpoint = NULL,
   recover = FALSE,
-  compact_report = FALSE
+  compact_report = FALSE,
+  render_report = NULL
 )}\if{html}{\out{</div>}}
 }
 
@@ -220,6 +221,15 @@ refusal or stateful request is replayed.}
 the checked checkpoint and current correction on tool-free report
 calls. The host must supply self-contained evidence. Full local
 history and accounting are retained. Requires \code{checkpoint}.}
+
+\item{\code{render_report}}{Optional trusted, deterministic function of a
+completed checkpoint. Use when evidence fully determines the report.
+It returns a single report string without another model call. Use an
+independent \code{verify} returning \code{\link[=verify_claims]{verify_claims()}} to check all lines
+before publication. Both callbacks must be read-only. A missing or
+changed snapshot, invalid report or failed check blocks release.
+Incompatible with \code{repair_hint} and \code{compact_report = TRUE}. Leaves
+a model turn unused when the checkpoint is already available.}
 }
 \if{html}{\out{</div>}}
 }
