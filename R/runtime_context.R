@@ -232,6 +232,19 @@ fit_request_history <- function(messages, limit, initial_len, prefix, assembled_
   messages
 }
 
+# Keep recent, complete visible observations only. A truncated argument,
+# provider reasoning or a long draft must never become an assistant note.
+remember_tool_note <- function(scope, index, text) {
+  if (!is.character(text) || length(text) != 1L || is.na(text) ||
+      nchar(text) > 1024L || !nzchar(trimws(text)) ||
+      grepl("</?(think|thinking|reasoning)([[:space:]>]|$)", text, ignore.case = TRUE)) {
+    return(invisible(NULL))
+  }
+  scope$tool_notes[[as.character(index)]] <- text
+  scope$tool_notes <- utils::tail(scope$tool_notes, 4L)
+  invisible(NULL)
+}
+
 prepare_model_request <- function(scope, model, params, purpose, initial_len) {
   # Explicitly delegated work consumes the same child allowance.
   ancestor <- scope$parent
@@ -261,11 +274,18 @@ prepare_model_request <- function(scope, model, params, purpose, initial_len) {
   calibration <- get_token_calibration_factor(scope$session, generation_model_id(model))
   fixed <- request_schema_tokens(params, model)
   messages <- params$messages
+  notes <- if (purpose == "main") scope$tool_notes
+  for (key in names(notes)) {
+    i <- as.integer(key)
+    messages[[i]]$content <- notes[[key]]
+  }
   raw_before <- fixed + estimate_prompt_tokens(messages)
   before <- ceiling(raw_before * calibration)
   saved <- if (purpose == "main") scope$saved_tokens else 0
   if (purpose == "main") scope$saved_tokens <- 0
   if (before > limit && purpose != "policy") {
+    # Optional observations must never crowd out the task or tool evidence.
+    if (length(notes)) messages <- params$messages
     has_summary <- !is.null(scope$session) && purpose %in% c("main", "finalizer") &&
       scope$session$get_context_management_mode() != "off" &&
       scope$session$get_context_state()$compacted_message_count > 0

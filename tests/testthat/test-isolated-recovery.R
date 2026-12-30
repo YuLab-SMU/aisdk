@@ -139,3 +139,44 @@ test_that("late notices expire without changing the tool allowlist", {
   expect_length(x$model$last_params$tools, 1L)
   expect_false(grepl("including this one", as.character(jsonlite::toJSON(r$messages_added))))
 })
+
+test_that("visible tool observations stay local to the isolated model requests", {
+  batch <- isolated_batch()
+  batch$text <- "Two labels overlap."
+  batch$reasoning <- "private reasoning"
+  x <- isolated_reader(list(batch, isolated_done(), isolated_done()))
+  result <- x$worker$run_isolated("Review", "read")
+  assistant <- function(messages) Filter(function(m) identical(m$role, "assistant"), messages)
+  sent <- assistant(x$model$last_params$messages)[[1L]]
+  expect_identical(sent$content, batch$text)
+  expect_null(sent$reasoning)
+  expect_null(sent$reasoning_content)
+  expect_identical(assistant(result$messages_added)[[1L]]$content, "")
+  x$worker$run_isolated("Next", "read")
+  expect_length(assistant(x$model$last_params$messages), 0L)
+  for (text in c("<think>private</think>", strrep("x", 1025))) {
+    batch$text <- text
+    x <- isolated_reader(list(batch, isolated_done()))
+    x$worker$run_isolated("Review", "read")
+    expect_identical(assistant(x$model$last_params$messages)[[1L]]$content, "")
+  }
+})
+
+test_that("optional notes yield to evidence when input space is tight", {
+  m <- MockModel$new()
+  scope <- new_request_scope("bounded", m, NULL, list(context_window = 320L))
+  messages <- list(list(role = "user", content = "Question"),
+                   list(role = "assistant", content = ""),
+                   list(role = "tool", content = "Evidence"))
+  remember_tool_note(scope, 2L, strrep("abc ", 250L))
+  req <- prepare_model_request(scope, m, list(messages = messages, max_tokens = 160L), "main", 1L)
+  expect_identical(req$messages, messages)
+  expect_true(scope$requests[[1L]]$sent)
+  expect_gt(scope$requests[[1L]]$before_tokens, scope$requests[[1L]]$estimated_tokens)
+})
+
+test_that("tool notes are limited to the latest four visible observations", {
+  scope <- new.env(parent = emptyenv())
+  for (i in 1:10) remember_tool_note(scope, i, paste("note", i))
+  expect_identical(names(scope$tool_notes), as.character(7:10))
+})

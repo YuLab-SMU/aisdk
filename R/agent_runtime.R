@@ -1371,6 +1371,13 @@ run_agent_runtime <- function(model,
             require_post_tool_protocol = require_post_tool_protocol,
             use_text_tool_fallback = use_text_tool_fallback
           )
+          # In a short-lived native chat, the visible text alongside a tool
+          # call may contain the only observation of a transient input (e.g.
+          # a plot). Keep it on the transport copy, out of messages_added.
+          if (isTRUE(limits$strict_tools) && !isTRUE(use_text_tool_fallback) &&
+              identical(model$get_history_format(), "openai")) {
+            remember_tool_note(scope, length(messages) + 1L, result$text)
+          }
           messages <- appended$messages
           awaiting_post_tool_protocol <- appended$awaiting_post_tool_protocol
           if (!is.null(direct)) {
