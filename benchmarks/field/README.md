@@ -441,3 +441,27 @@ human tables. The two sources remain separate. The workshop option checks
 source digests, rebuilds numeric key projections, and verifies every original
 and held-out target using both Python and R. The course answer keys, source
 tables, model responses and credentials are outside this repository.
+
+### Inspect agent trajectories offline
+
+After sealing the ratings, generate a local, standalone comparison page
+from one or more extracted studies with distinct trial IDs. Each study
+must include the results directory with trials and stop diagnoses.
+
+```sh
+python3 -B -m unittest test_replay
+python3 -B replay.py --study "$STUDY" "$FROZEN" --output comparison.html
+```
+
+The exporter checks each study before writing a new file. The viewer
+pairs the worker and CLI by batch, task and model. Search for a trial ID
+or filter by failure type. Select a request for duration, model and usage.
+Missing bills stay unknown. Tool exit codes are in a separate sequence
+because the archive does not associate every command with a request.
+
+Only final answers, ratings, stop diagnoses, plots, reference values,
+billing and audit metadata are included. Claim IDs refer to the last
+reviewed candidate and citations index the original reference rows.
+A rejected candidate may have no final answer. The viewer never replays
+commands or requests. Keep the exported file private if the tasks,
+answers or artifacts contain private data.

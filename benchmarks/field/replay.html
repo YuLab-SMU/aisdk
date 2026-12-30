@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>aisdk · Agent 轨迹回放</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5f3;color:#1f3439;font:14px/1.6 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+header{background:#102e32;color:white}
+nav,main{width:min(1450px,96%);margin:auto}
+nav,.row,.filters{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+nav{padding:15px 0;font-size:16px}
+nav b{letter-spacing:-1px;font-size:21px}
+nav span:last-child{margin-left:auto;color:#b9d5d0;font-size:13px}
+.logo{width:26px;height:24px;background:repeating-linear-gradient(90deg,#91e1c6 0 6px,transparent 6px 10px);transform:skew(-15deg)}
+.filters{padding:18px 0 12px;gap:8px}
+button,select,input{font:inherit;border-radius:7px;border:1px solid #cad5d1;color:inherit;background:white;padding:7px 10px;max-width:100%;min-width:0}
+button,select,summary{cursor:pointer}button:hover,button[aria-pressed=true]{border-color:#086956;background:#ddf2ea}
+button:focus-visible,summary:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #de8424}
+#pair{flex:1;min-width:min(250px,100%)}.arrow{font-size:18px;padding:4px 13px}
+h1,h2,p{margin:0}h1{font-size:22px}h2{font-size:18px}
+#heading{margin-bottom:10px;overflow-wrap:anywhere}
+#mode{margin-left:auto}
+small,.sub,summary,footer{color:#526b70;font-size:13px}
+details{margin:9px 0}details p,pre{overflow-wrap:anywhere;white-space:pre-wrap;font:inherit;margin:6px 0}
+#arms{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+article{min-width:0;border:1px solid #d3dfdb;border-top:3px solid #117863;background:white;border-radius:11px;padding:17px}
+article+article{border-top-color:#4663a0}
+.status{margin-left:auto;border-radius:6px;padding:3px 8px;font-weight:600}
+.good{color:#056651;background:#e2f5ee}.bad{color:#a4381f;background:#fff0e8}
+.tally{padding:9px 0;border-bottom:1px solid #dee7e4;font-size:13px;gap:7px 16px}
+.tally b{font-size:17px;font-weight:600}
+.steps{display:grid;grid-template-columns:repeat(12,1fr);gap:4px;margin:12px 0 7px}
+.steps>*{padding:4px 0;border:1px solid transparent;border-radius:5px;background:#f2f4f4;text-align:center;font-size:12px;color:#64767a}
+.steps button{background:#e4efec;color:#0d544f}
+.steps .review{background:#e8eefa;color:#394f8d}.steps .draft{background:#fff3d2;color:#805100}.steps .error{background:#fee4db;color:#a33620}
+.steps button[aria-pressed=true]{box-shadow:inset 0 0 0 2px currentColor}
+.event{min-height:50px;font-size:13px;color:#445d65;overflow-wrap:anywhere}
+.gates{display:flex;gap:5px;flex-wrap:wrap;margin:9px 0}.gates span{padding:2px 5px;font-size:12px;border-radius:4px}
+.tools{line-height:2.2}.tools span{padding:3px 5px;border-radius:5px;white-space:nowrap}
+.note{border-left:3px solid #91aaa3;background:#f5f8f7;padding:8px 10px;margin:10px 0;overflow-wrap:anywhere;font-size:13px}
+.picture{height:clamp(185px,19vw,300px);padding:0;border:0;width:100%;display:block}
+.picture:hover{outline:1px solid #509a8f}.picture img{display:block;width:100%;height:100%;object-fit:contain}
+.empty{display:grid;place-items:center;background:#f5f7f6;color:#546669;font-size:14px}
+.answer{max-height:330px;overflow:auto;font-size:14px}.answer:focus{outline:2px solid #317c74}
+#evidence{display:flex;gap:6px;overflow:auto;padding-bottom:6px;font-size:12px}
+#evidence div{padding:4px 9px;flex:1;white-space:nowrap;border-radius:5px;background:#e2ebe8}
+#evidence b{display:block;font-size:14px}
+footer{padding:18px 0}
+dialog{padding:10px;max-width:96vw;border:0;border-radius:8px}dialog::backdrop{background:#132426b0}
+dialog img{max-width:91vw;max-height:80vh;display:block}
+@media(max-width:850px){#arms{grid-template-columns:1fr}.filters{display:grid;grid-template-columns:1fr auto auto auto}#pair,#query{grid-column:1/-1}#pair{grid-row:3}.filters #filter{width:100%}#mode{margin-left:0}nav{gap:8px}nav span:last-child{font-size:11px}article{padding:11px}.steps{gap:2px}#arms article .status{margin-left:0}.picture{height:225px}}
+</style></head>
+<body>
+<header><nav><i class="logo"></i><b>aisdk</b> <span>Agent 轨迹回放</span><span id="count"></span></nav></header>
+<main>
+<div class="filters">
+<input id="query" type="search" placeholder="搜索任务、模型或编号" aria-label="搜索任务、模型或编号">
+<select id="filter" aria-label="按配对结果筛选">
+<option value="all">全部配对</option><option value="stopped">表对却未交付</option><option value="prose">仅文字未过</option>
+<option value="timeout">请求超时</option><option value="retry">重试或恢复</option><option value="repair">改稿</option>
+<option value="sdk">仅 aisdk 过</option><option value="cli">仅 CLI 过</option><option value="both">双通过</option><option value="lost">双失败</option>
+</select>
+<select id="pair" aria-label="选择配对"></select>
+<button class="arrow" id="prev" aria-label="上一对">←</button><button class="arrow" id="next" aria-label="下一对">→</button>
+<button id="clear">重置</button>
+</div>
+<div id="run">
+<div class="row" id="heading"><h1 id="title"></h1><span class="sub" id="meta"></span>
+<select id="mode" aria-label="图和复算表"><option value="original">原始数据</option><option value="held">换数重放</option></select></div>
+<details><summary>任务原文</summary><p id="question"></p></details>
+<div class="sub">独立复算　按组键排列，n 为各组计数。悬停查看完整精度。</div>
+<div id="evidence" tabindex="0"></div>
+<div id="arms"></div>
+<footer>点选每次请求查看耗时、返回模型和用量，点图放大。空格表示没有使用的请求。工具记录按调用顺序单列。结论和文字评分始终对应原数据。此页仅供离线复盘，无法重发请求或执行命令。</footer>
+</div><p id="empty" hidden>没有匹配的配对。请更改搜索或重置筛选。</p>
+</main>
+<dialog id="zoom"><form method="dialog"><button>关闭</button></form><img alt="放大的运行结果图"></dialog>
+<script type="application/json" id="data">%%PAIRS%%</script>
+<script>
+"use strict"
+const el = id => document.getElementById(id)
+const pairs = JSON.parse(el("data").textContent)
+const labels = {draft:"初稿",first_review:"首审",interrupted:"中断",recovery:"恢复请求",repair:"改稿",recheck:"复验"}
+const gates = {table:"原表",replay:"重放",refresh:"换数",completed:"返回",chart:"原图",held_chart:"新图",prose:"文字"}
+const ok = x => x === "1"
+const fmt = x => x == null ? "未知" : Number(x).toLocaleString("en-US")
+const seconds = x => x == null || x === "" ? "用时未知" : Number(x).toFixed(1)+" s"
+const badge = value => ok(value) ? "good" : "bad"
+function add(parent, tag, text, cls) {
+  const node = document.createElement(tag)
+  if (text != null) node.textContent = text
+  if (cls) node.className = cls
+  parent.append(node)
+  return node
+}
+function timeline(root, run) {
+  const steps = add(root,"div",null,"steps")
+  const info = add(root,"div",null,"event")
+  info.setAttribute("aria-live","polite")
+  const seen = []
+  run.events.forEach((x,i)=>{
+    seen.push(x.tokens)
+    const error = !!x.error_class
+    const review = x.role === "review"
+    const tool = x.reason === "tool_calls"
+    const kind = error ? "断" : review ? "审" : tool ? "工" : "稿"
+    const role = review ? "审核" : "工作"
+    const desc = ["第 "+(i+1)+" 次", role, ...x.stages.map(s=>labels[s]), x.error_class || x.reason, seconds(x.elapsed)].filter(Boolean).join(" · ")
+    const b = add(steps,"button",kind,error?"error":review?"review":tool?"work":"draft")
+    add(b,"div",i+1)
+    b.title = desc
+    b.setAttribute("aria-label",desc)
+    const total = seen.some(t=>t==null) ? "部分用量未知" : "累计 "+fmt(seen.reduce((a,t)=>a+t,0))
+    b.onclick = ()=>{
+      for (const s of steps.children) s.setAttribute("aria-pressed",String(s===b))
+      info.replaceChildren()
+      add(info,"b",desc)
+      add(info,"div",(x.returned_model||"模型回执缺失")+" · 输入 "+fmt(x.prompt)+" / 输出 "+fmt(x.output)+" · "+total)
+    }
+  })
+  steps.lastElementChild?.click()
+  for (let i=run.events.length;i<12;i++) add(steps,"span","·")
+  const tools = add(root,"details")
+  add(tools,"summary","工具 "+run.commands.length+"/28　按序查看种类与退出码")
+  const trace = add(tools,"div",null,"tools")
+  for(const [i,[kind,status]] of run.commands.entries()){
+    add(trace,"span",(i+1)+" "+(kind==="view"?"看图":"终端")+" "+(status??"未知"),status===0?"good":"bad")
+    trace.append(" ")
+  }
+}
+function card(run,name) {
+  const root = add(el("arms"),"article")
+  const header = add(root,"div",null,"row")
+  add(header,"h2",name)
+  add(header,"small",run.id+" · "+(run.position==="1"?"先执行":"后执行"))
+  add(header,"span",ok(run.strict)?"严格通过":!ok(run.completed)?"未交付":"验收未过","status "+badge(run.strict))
+  const tally = add(root,"div",null,"row tally")
+  for(const [value,unit] of [[run.calls+"/12"," 请求"],[seconds(run.seconds)," 耗时"],
+      [(Number(run.missing)?"≥ ":"")+fmt(run.tokens)," token"]]){
+    const node = add(tally,"span")
+    add(node,"b",value)
+    node.append(unit)
+  }
+  if (Number(run.missing)) add(tally,"span",run.missing+" 次用量未知","bad")
+  timeline(root,run)
+  const checks = add(root,"div",null,"gates")
+  for(const [k,label] of Object.entries(gates)){
+    add(checks,"span",(ok(run[k])?"✓ ":"× ")+label,badge(run[k]))
+  }
+  if (run.claims.length) {
+    const claims = add(root,"details",null,"claims")
+    add(claims,"summary","结论审核 · 查看原表引用和判断")
+    add(claims,"small","编号对应末次审核的候选稿，行号按原数据复算表顺序排列。审核通过的说法仍可能在盲评中被判错。")
+    for (const item of run.claims) {
+      const line = add(claims,"div",null,"row")
+      add(line,"b",item.id==="coverage"?"覆盖":item.id)
+      add(line,"span",item.status,item.status==="supported"?"good":"bad")
+      add(line,"small",(item.caveat?"局限　":"")+(item.rows?"原表行 "+item.rows:"无行号"))
+    }
+  }
+  const n = add(root,"div",null,"note")
+  if (!ok(run.completed)) add(n,"b",(run.reason||run.status)+" · "+(run.diagnosis||"原因未记录"))
+  add(n,"div",run.notes)
+  const key = el("mode").value
+  const alt = name+" · "+run.id+(key==="held"?" 换数图":" 原图")
+  if(run[key]){
+    const pic = add(root,"button",null,"picture")
+    const image = add(pic,"img")
+    image.src = "data:image/png;base64,"+run[key]
+    image.alt = alt
+    pic.onclick = ()=>{
+      const full = el("zoom").querySelector("img")
+      full.src = image.src
+      full.alt = alt
+      el("zoom").showModal()
+    }
+  } else add(root,"div","未生成可读图片","picture empty")
+  add(root,"b","最终回答")
+  const text = add(root,"pre",run.answer||"无最终文本","answer")
+  text.tabIndex = 0
+}
+function draw() {
+  const select = el("pair")
+  el("empty").hidden = select.length>0
+  el("run").hidden = !select.length
+  el("count").textContent = select.length+" / "+pairs.length+" 对 · 离线"
+  el("prev").disabled = el("next").disabled = select.length<2
+  el("arms").replaceChildren()
+  el("evidence").replaceChildren()
+  if (!select.length) return
+  const pair = pairs[Number(select.value)]
+  el("title").textContent = pair.case
+  el("meta").textContent = pair.model+" · 第 "+pair.round+" 轮 · B"+pair.batch
+  el("question").textContent = pair.question
+  for (const [key,n,value] of pair[el("mode").value]){
+    const box = add(el("evidence"),"div","组 "+key+" · n "+fmt(n))
+    const exact = add(box,"b",Number(value.toPrecision(6)).toString())
+    exact.title = String(value)
+    exact.onclick = ()=>{exact.textContent = exact.title}
+  }
+  card(pair.isolated,"aisdk")
+  card(pair.cli,"裸 CLI")
+}
+function matches(p) {
+  const s = p.isolated, c = p.cli
+  const query = el("query").value.toLowerCase().trim()
+  if (![p.case,p.model,s.id,c.id].join(" ").toLowerCase().includes(query)) return false
+  const a = ok(s.strict), b = ok(c.strict)
+  const either = f => [s,c].some(f)
+  return {all:true, sdk:a&&!b, cli:b&&!a, both:a&&b, lost:!a&&!b,
+    stopped:either(r=>ok(r.ready)&&!ok(r.completed)),
+    prose:either(r=>r.failure==="prose"),
+    timeout:either(r=>Number(r.timeouts)>0),
+    retry:either(r=>ok(r.retried)||r.recovery_call), repair:either(r=>r.repair_call)
+  }[el("filter").value]
+}
+function refresh() {
+  const select = el("pair")
+  select.replaceChildren()
+  pairs.forEach((p,i)=>{
+    if(matches(p)) select.add(new Option([p.isolated.id,p.cli.id,p.case,p.model].join(" · "),String(i)))
+  })
+  draw()
+}
+for(const [id,delta] of [["prev",-1],["next",1]]){
+  el(id).onclick = ()=>{
+    const p = el("pair")
+    p.selectedIndex = (p.selectedIndex+delta+p.length)%p.length
+    draw()
+  }
+}
+el("query").oninput = el("filter").onchange = refresh
+el("pair").onchange = el("mode").onchange = draw
+el("clear").onclick = ()=>{
+  el("query").value = ""
+  el("filter").selectedIndex = el("mode").selectedIndex = 0
+  refresh()
+}
+function openLink(){
+  if (/^#B[0-9]+-[0-9]+$/.test(location.hash)){
+    el("filter").selectedIndex = 0
+    el("query").value = location.hash.slice(1)
+  }
+  refresh()
+}
+window.addEventListener("hashchange",openLink)
+openLink()
+</script></body></html>
