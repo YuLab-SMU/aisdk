@@ -413,3 +413,31 @@ or partial starts as failures and preserve their usage ledgers. Recompute
 the score from the unchanged packet and ratings. Report latency and
 missing usage alongside delivery, and avoid cross-model rankings from
 different task sets. The two rounds share tasks and are not independent.
+
+### Audit a sealed field study offline
+
+Run this checkout's verifier from the field directory. Give it the extracted
+study directory and the SHA-256 of `freeze.json` recorded before the run.
+Use Python 3.10 or later with NumPy and Pillow. The optional workshop audit
+also needs R, jsonlite and the local data directory from Intro-to-DGE-master.
+
+```sh
+python3 -B -m unittest test_study
+python3 -B verify_study.py "$STUDY" --digest "$FROZEN"
+python3 -B verify_study.py "$DGE_STUDY" --digest "$DGE_FROZEN" --workshop "$DATA"
+```
+
+The verifier checks the scheduled arms, disjoint record omissions, request
+accounting, masked answers and chart copies. It rebuilds per-trial scores
+in a temporary directory using the existing ratings. Keep the original
+ratings and the registration digest separately. Internal consistency alone
+cannot establish when a rating was made or whether the semantic judgment
+was correct. No worker program or archived Python module needs to run.
+
+The ten workshop questions in `workshop/questions.py` are an original
+evaluation using three local data files. Six questions share the fractional
+mouse count matrix. Four assess identifier loss and annotation joins on
+human tables. The two sources remain separate. The workshop option checks
+source digests, rebuilds numeric key projections, and verifies every original
+and held-out target using both Python and R. The course answer keys, source
+tables, model responses and credentials are outside this repository.
