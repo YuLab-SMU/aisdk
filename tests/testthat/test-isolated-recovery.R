@@ -180,3 +180,64 @@ test_that("tool notes are limited to the latest four visible observations", {
   for (i in 1:10) remember_tool_note(scope, i, paste("note", i))
   expect_identical(names(scope$tool_notes), as.character(7:10))
 })
+
+test_that("an empty turn with pending work can take one fresh step before verification", {
+  empty <- list(text = "", finish_reason = "length", usage = list(total_tokens = 9L))
+  next_call <- isolated_batch(key = "second")
+  next_call$tool_calls[[1L]]$id <- "r2"
+  x <- isolated_reader(list(isolated_batch(), empty, function(params) {
+    expect_length(params$tools, 1L)
+    expect_match(tail(params$messages, 1L)[[1L]]$content, "one short new tool call")
+    next_call
+  }, isolated_done("[count] Two keys.")))
+  out <- x$worker$run_isolated("read", "read", recover = TRUE, max_turns = 4L,
+    checkpoint = function() if (identical(x$log$keys, c("ok", "second"))) "Two keys.",
+    verify = function(t) verify_claims(t, c(count = "Two keys.")))
+  expect_identical(out$text, "[count] Two keys.")
+  expect_identical(x$log$keys, c("ok", "second"))
+  expect_true(out$task_state$details$pending_work_retry)
+  expect_equal(out$task_state$budget$model_calls, 4L)
+  expect_length(out$usage_records, 4L)
+  expect_equal(out$usage$total_tokens, 31L)
+  expect_length(x$model$last_params$tools, 0L)
+  expect_false(grepl("one short new", as.character(jsonlite::toJSON(out$messages_added))))
+})
+
+test_that("pending recovery cannot repeat an action, admit a batch or exceed limits", {
+  empty <- list(text = "", finish_reason = "max_tokens")
+  repeat_call <- isolated_batch()
+  repeat_call$tool_calls[[1L]]$id <- "fresh"
+  multi <- isolated_batch(key = "new")
+  multi$tool_calls[[2L]] <- isolated_batch(key = "more")$tool_calls[[1L]]
+  for (reply in list(repeat_call, multi, isolated_done("unaudited"), empty)) {
+    x <- isolated_reader(list(isolated_batch(), empty, reply, isolated_done()))
+    out <- x$worker$run_isolated("read", "read", recover = TRUE, max_turns = 6L,
+        max_tool_calls = 4L, checkpoint = function() NULL, verify = function(t) TRUE)
+    expect_identical(x$log$keys, "ok")
+    expect_identical(out$text, "")
+    expect_identical(out$task_state$status, "blocked")
+    expect_length(out$usage_records, 3L)
+  }
+  for (opts in list(list(recover = FALSE), list(recover = TRUE, max_turns = 3L))) {
+    x <- isolated_reader(list(isolated_batch(), empty, isolated_batch(key = "new")))
+    out <- do.call(x$worker$run_isolated, c(list("read", "read", max_tool_calls = 2L,
+      checkpoint = function() NULL, verify = function(t) TRUE), opts))
+    expect_identical(x$log$keys, "ok")
+    expect_false(out$task_state$details$pending_work_retry)
+    expect_length(out$usage_records, 2L)
+  }
+})
+
+test_that("a checkpoint ready after an empty turn closes actions before replacement", {
+  state <- new.env(parent = emptyenv())
+  state$ready <- FALSE
+  x <- isolated_reader(list(function(params) {
+    state$ready <- TRUE
+    list(text = "", finish_reason = "length")
+  }, isolated_done("done")))
+  out <- x$worker$run_isolated("read", "read", recover = TRUE,
+    checkpoint = function() if (state$ready) "done", verify = function(t) t == "done")
+  expect_identical(out$text, "done")
+  expect_length(x$log$keys, 0L)
+  expect_null(x$model$last_params$tools)
+})

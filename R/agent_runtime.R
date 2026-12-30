@@ -912,6 +912,7 @@ run_agent_runtime <- function(model,
   provider_status <- NULL
   recovery_note <- NULL
   retried_batch <- FALSE
+  retried_pending <- FALSE
   report_only <- FALSE
   retried_answer <- FALSE
   closing <- retried_request <- FALSE
@@ -1275,8 +1276,9 @@ run_agent_runtime <- function(model,
             !isTRUE(stream) && !isTRUE(use_text_tool_fallback) &&
             is.null(limits$direct_tool) && is.null(responses_cursor_size(model)) &&
             tolower(result$finish_reason) %in% c("length", "max_tokens", "max_output_tokens")
-          if (truncated && !retried_batch && length(tools) && turns_left >= 3L &&
-              tools_left > 0L && agent_runtime_has_tool_calls(result)) {
+          can_replace <- truncated && !retried_batch && length(tools) &&
+            turns_left >= 3L && tools_left > 0L
+          if (can_replace && agent_runtime_has_tool_calls(result)) {
             retried_batch <- TRUE
             recovery_note <- paste(
               "Your last tool request exceeded the output limit. Nothing in that batch ran.",
@@ -1285,6 +1287,21 @@ run_agent_runtime <- function(model,
             trace <- run_trace_add(trace, "discarded_tool_batch", list(
               step = step, reason = result$finish_reason
             ))
+            provider_status <- NULL
+            next
+          }
+          # An empty output-limit stop while the host is still waiting for
+          # work cannot be repaired by asking for a report. Share the one
+          # replacement allowance and recheck the checkpoint before acting.
+          if (can_replace && isTRUE(limits$recover) && is.function(limits$checkpoint) &&
+              !nzchar(trimws(result$text %||% ""))) {
+            retried_batch <- retried_pending <- TRUE
+            recovery_note <- paste(
+              "Output limit reached before any new action. The host check is pending.",
+              "Use the completed results. Make one short new tool call for the next step.",
+              "Do not repeat earlier calls."
+            )
+            trace <- run_trace_add(trace, "pending_work_retry", list(step = step))
             provider_status <- NULL
             next
           }
@@ -1303,6 +1320,14 @@ run_agent_runtime <- function(model,
         if (replacing_batch && !agent_runtime_has_tool_calls(result)) {
           decision <- new_agent_decision("blocked", reason = "missing_replacement_call")
           break
+        }
+        if (replacing_batch && retried_pending) {
+          prior <- vapply(all_tool_calls, function(call) agent_runtime_tool_signature(list(call)), "")
+          if (length(result$tool_calls) != 1L ||
+              agent_runtime_tool_signature(result$tool_calls) %in% prior) {
+            decision <- new_agent_decision("blocked", reason = "invalid_replacement_call")
+            break
+          }
         }
         if (isTRUE(limits$strict_tools) && agent_runtime_has_tool_calls(result) &&
             (closing || !length(tools))) {
@@ -1704,6 +1729,7 @@ run_agent_runtime <- function(model,
     }
     task_state$details$claim_audit <- limits$claim_audit
     task_state$details$request_retried <- retried_request
+    task_state$details$pending_work_retry <- retried_pending
     task_state$details$corrected <- retried_answer
   }
   task_state$details$retryable <- retryable

@@ -225,6 +225,11 @@ Agent <- R6::R6Class(
     #'   to report without tools. A truncated checkpoint report can also
     #'   be regenerated once from scratch within budget. When verification
     #'   is enabled, a blocked result never returns a partial report in text.
+    #'   With recovery enabled and a pending checkpoint, an empty output-limit
+    #'   stop can use the single batch replacement for one new tool call.
+    #'   There must be room for that call and a final check. Exact repeats
+    #'   of earlier tool signatures and multiple replacement calls are blocked.
+    #'   Only allow tools whose side effects the host can safely control.
     #' @return A generation result with task state and usage.
     run_isolated = function(task, allowed_tools = character(), max_turns = 3L,
                             max_tool_calls = 2L, max_tokens = 1024L, timeout = 60,
