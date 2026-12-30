@@ -803,6 +803,26 @@ finish_generation <- function(result, model, hooks, session) {
     result$run_state <- state
   }
   revised <- result$text %||% ""
+  if (inherits(session, "BoundedChatSession") && is.function(session$limits$verify) &&
+      identical(state$status, "completed") && is.null(status) && !identical(revised, text)) {
+    # A hook can rewrite a checked candidate. Never publish an unchecked
+    # replacement or restart the worker to fix a host-side mutation.
+    limits <- session$limits
+    ok <- is.character(revised) && length(revised) == 1L && !is.na(revised) &&
+      nzchar(trimws(revised)) && tryCatch(isTRUE(isolated_verify(
+        limits, revised, limits$accepted_evidence
+      )), error = function(e) FALSE)
+    if (!ok || proc.time()[["elapsed"]] >= limits$deadline) {
+      result$decision <- new_agent_decision("blocked", reason = "revision_rejected")
+      state <- task_state_set_decision(state, result$decision)
+      state <- task_state_set_status(state, "blocked", blocker = "revision_rejected")
+      state$can_finalize <- FALSE
+      state$details$stop_reason <- "revision_rejected"
+      result$task_state <- result$run_state <- state
+      result$finish_reason <- "blocked"
+      revised <- result$text <- ""
+    }
+  }
   display_only <- !is.null(session) && isTRUE(session$get_metadata("display_only_revisions"))
   if (!identical(revised, text)) {
     if (display_only) {

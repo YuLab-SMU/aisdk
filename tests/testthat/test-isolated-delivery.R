@@ -1,0 +1,173 @@
+delivery_worker <- function(replies) {
+  seen <- new.env(parent = emptyenv())
+  seen$writes <- 0L
+  seen$requests <- list()
+  seen$evidence <- NULL
+  action <- tool("save", "Save", z_empty_object(), function() {
+    seen$writes <- seen$writes + 1L
+    seen$evidence <- "checked snapshot"
+    "done"
+  }, meta = list(delegatable = TRUE))
+  m <- MockModel$new(lapply(replies, function(reply) {
+    force(reply)
+    function(p) {
+      seen$requests <- c(seen$requests, list(p))
+      if (is.function(reply)) reply(p) else reply
+    }
+  }))
+  a <- create_agent("report", "Report", model = m, tools = list(action))
+  seen$run <- function(...) a$run_isolated("Report", "save", ...)
+  seen$read <- function() seen$evidence
+  seen
+}
+
+delivery_action <- function(id = "save") {
+  list(text = "", finish_reason = "tool_calls", tool_calls = list(
+    list(id = id, name = "save", arguments = list())))
+}
+delivery_text <- function(text = "ready") list(text = text, finish_reason = "stop")
+delivery_timeout <- function(p) rlang::abort("transport down", class = "aisdk_api_network_error")
+
+test_that("a checked checkpoint freezes actions, including on resumed reports", {
+  x <- delivery_worker(list(delivery_action(), delivery_timeout, delivery_text("bad"),
+                            delivery_text(), delivery_text()))
+  run <- function() x$run(checkpoint = x$read, verify = function(t) identical(t, "ready"),
+                          recover = TRUE, max_turns = 5, repair_hint = "Recheck.")
+  result <- run()
+  expect_identical(result$task_state$status, "completed")
+  expect_true(result$task_state$details$request_retried)
+  expect_true(result$task_state$details$corrected)
+  expect_length(result$usage_records, 4)
+  expect_identical(result$usage_records[[2L]]$finish_reason, "error")
+  expect_equal(result$task_state$budget$tool_calls_started, 1)
+  expect_length(result$task_state$budget$requests, 4)
+  expect_false(grepl("checked snapshot", as.character(jsonlite::toJSON(result$messages_added))))
+  again <- run()
+  expect_equal(again$task_state$budget$tool_calls_started, 0)
+  expect_true(again$task_state$details$checkpoint_used)
+  expect_equal(x$writes, 1L)
+  for (r in x$requests[-1]) {
+    expect_length(r$tools, 0)
+    expect_length(r$tool_choice, 0)
+    s <- vapply(r$messages, function(m) grepl("checked snapshot", m$content), TRUE)
+    expect_equal(sum(s), 1L)
+  }
+  y <- delivery_worker(list(delivery_action()))
+  out <- y$run(checkpoint = function() "ready", verify = function(t) TRUE)
+  expect_identical(out$decision$reason, "tools_unavailable")
+  expect_equal(y$writes, 0)
+})
+
+test_that("unavailable or changing checkpoints prevent release", {
+  for (bad in list(FALSE, TRUE, NA, " ", c("one", "two"), strrep("x", 8193),
+                   function() stop("private_data"))) {
+    x <- delivery_worker(list(delivery_text()))
+    get <- if (is.function(bad)) bad else function() bad
+    r <- x$run(checkpoint = get, verify = function(t) TRUE)
+    expect_identical(r$decision$reason, "checkpoint_error")
+    expect_length(x$requests, 0)
+    expect_false(grepl("private_data", paste(capture.output(str(r$task_state)), collapse = "")))
+  }
+  x <- delivery_worker(list(delivery_text()))
+  expect_error(x$run(checkpoint = x$read), "verify")
+  expect_error(x$run(recover = NA), "recover")
+  expect_error(x$run(recover = TRUE, direct_tool = "save"), "direct_tool")
+  r <- x$run(checkpoint = x$read, verify = function(t) TRUE)
+  expect_identical(r$decision$reason, "checkpoint_missing")
+  for (stale in list(NULL, "different")) {
+    y <- delivery_worker(list(function(p) { y$evidence <- stale; delivery_text() }))
+    y$evidence <- "original"
+    out <- y$run(checkpoint = y$read, verify = function(t) TRUE)
+    expect_identical(out$decision$reason, "checkpoint_changed")
+    expect_identical(out$text, "")
+    expect_false(out$task_state$can_finalize)
+  }
+})
+
+test_that("transport recovery is bounded and never reopens side effects", {
+  x <- delivery_worker(list(delivery_timeout, delivery_text()))
+  expect_identical(x$run(recover = TRUE)$task_state$status, "completed")
+  for (replies in list(list(delivery_action(), delivery_timeout, delivery_action()),
+                       list(delivery_timeout, delivery_timeout, delivery_text()))) {
+    y <- delivery_worker(replies)
+    r <- suppressMessages(y$run(recover = TRUE, max_turns = 4))
+    expect_identical(r$decision$reason, "network_error")
+    expect_length(y$requests, 2)
+    expect_lte(y$writes, 1L)
+  }
+  for (args in list(list(recover = TRUE, max_turns = 1L), list(recover = FALSE))) {
+    y <- delivery_worker(list(delivery_timeout, delivery_text()))
+    expect_identical(suppressMessages(do.call(y$run, args))$decision$reason, "network_error")
+    expect_length(y$requests, 1L)
+  }
+  y <- delivery_worker(list(function(p) {
+    e <- simpleError("connection reset")
+    attr(e, "aisdk_no_replay") <- TRUE
+    stop(e)
+  }, delivery_text()))
+  expect_identical(suppressMessages(y$run(recover = TRUE))$decision$reason, "network_error")
+  expect_length(y$requests, 1L)
+})
+
+test_that("automatic last calls report, with an explicit opt-out", {
+  for (reserve in list(NULL, FALSE)) {
+    x <- delivery_worker(list(delivery_action(), delivery_text()))
+    r <- x$run(max_turns = 5L, max_tool_calls = 1L, reserve_final_turn = reserve)
+    expect_identical(r$task_state$status, "completed")
+    expect_identical(is.null(x$requests[[2]]$tools), is.null(reserve))
+  }
+})
+
+test_that("a hook cannot silently replace an accepted report", {
+  for (revision in c("bad", "ready too")) {
+    x <- delivery_worker(list(delivery_text()))
+    out <- x$run(verify = function(t) startsWith(t, "ready"),
+                 hooks = create_hooks(on_generation_end = function(x) list(text = revision)))
+    ok <- revision != "bad"
+    expect_identical(out$task_state$can_finalize, ok)
+    expect_identical(out$text, if (ok) revision else "")
+    expect_identical(out$run_state, out$task_state)
+    expect_length(out$usage_records, 1L)
+  }
+})
+
+test_that("an empty checked report gets one shorter tool-free attempt", {
+  for (second in list(delivery_text(), delivery_text(""))) {
+    x <- delivery_worker(list(list(text = "", finish_reason = "length"), second, delivery_text()))
+    out <- x$run(checkpoint = function() "checked", verify = function(t) TRUE)
+    expect_length(x$requests, 2L)
+    expect_length(x$requests[[2L]]$tools, 0)
+    expect_identical(out$task_state$status, if (nzchar(second$text)) "completed" else "blocked")
+  }
+})
+
+test_that("the last default turn cannot mutate a long-running project", {
+  for (reserve in list(NULL, FALSE)) {
+    source <- tool("read", "Read", z_object(page = z_number()), function(page) {
+      paste("page", page)
+    }, meta = list(delegatable = TRUE))
+    calls <- lapply(1:4, function(i) {
+      list(text = "", finish_reason = "tool_calls", tool_calls = list(
+        list(id = paste0("read", i), name = "read", arguments = list(page = i))))
+    })
+    model <- MockModel$new(c(calls, list(delivery_text())))
+    a <- create_agent("reader", "Read", model = model, tools = list(source))
+    out <- a$run_isolated("read", "read", max_turns = 5L, max_tool_calls = 10L,
+                          reserve_final_turn = reserve)
+    expect_identical(out$task_state$status, "completed")
+    expect_equal(out$task_state$budget$tool_calls_started, 4)
+    expect_identical(is.null(model$last_params$tools), is.null(reserve))
+  }
+})
+
+test_that("failed and late checks cannot fail open", {
+  x <- delivery_worker(list(delivery_text()))
+  r <- x$run(checkpoint = function() { Sys.sleep(.06); "late" },
+             verify = function(t) TRUE, timeout = .02)
+  expect_identical(r$decision$reason, "timeout")
+  expect_length(x$requests, 0L)
+  y <- delivery_worker(list(delivery_text()))
+  checked <- y$run(verify = function(t) stop("timeout while checking"), recover = TRUE)
+  expect_identical(checked$decision$reason, "verification_error")
+  expect_length(y$requests, 1L)
+})

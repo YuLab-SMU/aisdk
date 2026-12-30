@@ -164,3 +164,46 @@ transport failures and missing work, and report them separately as well.
 PNG checks cover decoding, size and visual contrast. Inspect the rendered
 plots and final claims before drawing conclusions about their content.
 A single run per model and task measures those runs only.
+
+## Checking delivery, figures and written conclusions
+
+Run this comparison with Docker, the offline R image, a local Magpie gateway,
+a baseline R library and a candidate library supporting isolated checkpoints.
+The host needs nycflights13 and carData in R, plus pandas, NumPy and Pillow
+in Python. The model receives a single visible CSV. The held observations,
+scoring code and review files never enter a worker container.
+
+```sh
+Rscript --vanilla delivery_data.R delivery-inputs
+python3 -B delivery.py delivery-inputs delivery-runs --image "$IMAGE" --base "$BASE" --current "$CURRENT" --workers 2
+python3 -B delivery-runs/delivery_score.py delivery-inputs delivery-runs
+python3 -B delivery_review.py mask delivery-inputs delivery-runs review
+```
+
+Read the rubric in the frozen manifest before grading. Give the reviewer
+only the packet in the review directory. It contains randomized job IDs,
+reports, figures, and independent reference numbers for both snapshots.
+Identical images within a submission reuse a single file. Check the bars,
+axes, units, readability, and factual claims against the references.
+Fill in decisions.csv with 0 or 1 for all charts together and for the
+written conclusion, plus a brief reason. Keep missing and incomplete work.
+Then join the decisions to the original scores.
+
+```sh
+python3 -B delivery_review.py join delivery-inputs delivery-runs review
+```
+
+The CLI runs a native tool loop using the baseline provider. Both arms get
+the same clean replay preview of their own work, including the rendered
+plot. It checks that the submitted script regenerates the table and pixels
+from the visible data. The isolated worker also closes tool access on a
+stable checkpoint, checks the report against its own table, and may correct
+it or recover a lost inference within the original limits. A coherent but
+incorrect calculation can pass this local check. Only the external scorer
+has independent expected values. Never run submitted code on the host.
+
+Report script transfer, completed deliveries and fully reviewed results
+separately. The automatic bar detector compares the silhouette against
+reference values. Inspect flagged figures before deciding whether the
+chart is misleading. Number matching alone cannot establish that a value
+was attached to the right group or that a claim was justified.

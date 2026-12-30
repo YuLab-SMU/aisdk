@@ -143,9 +143,11 @@ OS sandbox. Check \code{result$task_state$status} before using the text.
   timeout = 60,
   hooks = NULL,
   direct_tool = NULL,
-  reserve_final_turn = FALSE,
+  reserve_final_turn = NULL,
   verify = NULL,
-  repair_hint = NULL
+  repair_hint = NULL,
+  checkpoint = NULL,
+  recover = FALSE
 )}\if{html}{\out{</div>}}
 }
 
@@ -176,18 +178,37 @@ text output is safe to disclose. Other outcomes block the task.}
 \item{\code{reserve_final_turn}}{If TRUE, show remaining calls to a tool-using
 worker and withhold tools on the last turn or once no starts remain.
 An over-budget batch still blocks the run. Requires at least two
-turns and cannot be combined with \code{direct_tool}.}
+turns and cannot be combined with \code{direct_tool}. NULL reserves a
+report for tool workers with at least five turns. Set FALSE to let
+the worker keep using tools through the last turn.}
 
 \item{\code{verify}}{Optional trusted read-only function of the candidate
 answer text. Inspect independent evidence and return TRUE to accept.
 Errors, invalid check results and rejected answers block completion.
 Never evaluate model output in the host process. Incompatible with
-\code{direct_tool}. The check runs before generation-end hooks.}
+\code{direct_tool}. A changed answer from a generation-end hook must
+also pass before release.}
 
 \item{\code{repair_hint}}{Optional fixed instruction from the host. On a
 literal FALSE from \code{verify}, allow one correction within the original
 limits. The worker can still use permitted tools, so enable only
-where additional actions are safe. No prior action is replayed.}
+where additional actions are safe. A report-only correction never
+restores tools.}
+
+\item{\code{checkpoint}}{Optional trusted, read-only zero-argument function.
+Return NULL while work is pending or a stable, non-empty string of
+up to 8192 characters summarizing independently checked evidence
+for this exact task and input revision. Requires \code{verify}. Checked
+before model calls and again at release. Evidence goes to the model
+as data and closes tool access, even when present on entry. To
+resume reporting after a stop, bind the same validated artifacts in
+a new call with an explicit budget and no allowed tools. Never send
+secrets. Missing, invalid or changed evidence blocks publication.}
+
+\item{\code{recover}}{If TRUE, allow one extra attempt at a failed stateless
+model request within the original limits. Only before a tool starts
+or once tools are disabled for reporting. No stream, tool action,
+refusal or stateful request is replayed.}
 }
 \if{html}{\out{</div>}}
 }

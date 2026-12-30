@@ -26,6 +26,8 @@ log$actions <- list()
 log$requests <- list()
 log$image <- NULL
 log$views <- 0L
+delivery <- file.exists(file.path(path, "delivery.json"))
+if (delivery) source(file.path(dirname(path), "delivery.R"), local = TRUE)
 gateway <- create_custom_provider("magpie", "http://127.0.0.1:3425/v1", supports_native_tools = TRUE)
 backend <- gateway$language_model(paste0("westlakehpc/", model_id))
 meter <- R6::R6Class("Meter", inherit = LanguageModelV1, public = list(
@@ -53,7 +55,7 @@ meter <- R6::R6Class("Meter", inherit = LanguageModelV1, public = list(
     original <- response$raw_response$choices[[1L]]$message$tool_calls
     args <- lapply(original, function(x) x[["function"]]$arguments)
     log$requests[[n]] <- list(tokens = response$usage$total_tokens, reason = response$finish_reason,
-                              payloads = args, tool_chars = sizes,
+                              payloads = args, tool_chars = sizes, tools_enabled = length(params$tools) > 0L,
                               returned_model = response$raw_response$model,
                               text = response$text, requested = length(response$tool_calls))
     response
@@ -92,7 +94,12 @@ shell <- tool("terminal","Run a Bash command in the project, or send exactly vie
 bare <- function() {
   messages <- list(list(role="system",content=rules), list(role="user",content=task))
   for (i in seq_len(budget)) {
-    result <- meter$do_generate(list(messages=messages, temperature=0.7,
+    input <- messages
+    if (delivery) {
+      evidence <- delivery_snapshot()
+      if (!is.null(evidence)) input <- c(messages, list(list(role = "user", content = evidence)))
+    }
+    result <- meter$do_generate(list(messages=input, temperature=0.7,
                                      max_tokens=output_limit, tools=list(shell)))
     if (!length(result$tool_calls)) {
       ok <- identical(result$finish_reason, "stop") && nzchar(trimws(result$text))
@@ -121,16 +128,27 @@ bare <- function() {
 }
 isolated <- function() {
   worker <- create_agent("analyst", "Data analyst", model=meter, system_prompt=rules, tools=list(shell))
-  r <- worker$run_isolated(task, "terminal", max_turns=budget, max_tool_calls=limit,
-                           timeout=300, max_tokens=output_limit, reserve_final_turn=arm=="reserved")
+  options <- list(task = task, allowed_tools = "terminal", max_turns = budget,
+                  max_tool_calls = limit, timeout = 300, max_tokens = output_limit)
+  if (delivery) {
+    options$checkpoint <- delivery_snapshot
+    options$verify <- delivery_verify
+    options$repair_hint <- "Within 80 words, report every leading group, its n, the value to two decimals with units and a limitation."
+    options$recover <- TRUE
+  } else {
+    options$reserve_final_turn <- arm == "reserved"
+  }
+  r <- do.call(worker$run_isolated, options)
   list(status=r$task_state$status, text=r$text, decision=list(reason=r$decision$reason),
-       task_state=list(status=r$task_state$status), tool_attempts=r$tool_attempts)
+       task_state=list(status=r$task_state$status), tool_attempts=r$tool_attempts,
+       delivery=if (delivery) r$task_state$details)
 }
 answer <- tryCatch(if (arm == "cli") bare() else isolated(),
                    error=function(e) list(status="error", error=conditionMessage(e), text=""))
 answer$seconds <- 300-left()
 answer$limits <- list(turns=budget, max_tokens=output_limit, tool_calls=limit, seconds=300L)
 answer$views <- log$views
+if (delivery) answer$checks <- log$checks
 answer$requests <- log$requests
 jsonlite::write_json(answer, file.path(path,"trace.json"), auto_unbox=TRUE, pretty=TRUE, na="null")
 cat(arm, model_id, answer$status, length(log$requests), length(log$actions), log$views,

@@ -174,16 +174,33 @@ Agent <- R6::R6Class(
     #' @param reserve_final_turn If TRUE, show remaining calls to a tool-using
     #'   worker and withhold tools on the last turn or once no starts remain.
     #'   An over-budget batch still blocks the run. Requires at least two
-    #'   turns and cannot be combined with `direct_tool`.
+    #'   turns and cannot be combined with `direct_tool`. NULL reserves a
+    #'   report for tool workers with at least five turns. Set FALSE to let
+    #'   the worker keep using tools through the last turn.
     #' @param verify Optional trusted read-only function of the candidate
     #'   answer text. Inspect independent evidence and return TRUE to accept.
     #'   Errors, invalid check results and rejected answers block completion.
     #'   Never evaluate model output in the host process. Incompatible with
-    #'   `direct_tool`. The check runs before generation-end hooks.
+    #'   `direct_tool`. A changed answer from a generation-end hook must
+    #'   also pass before release.
     #' @param repair_hint Optional fixed instruction from the host. On a
     #'   literal FALSE from `verify`, allow one correction within the original
     #'   limits. The worker can still use permitted tools, so enable only
-    #'   where additional actions are safe. No prior action is replayed.
+    #'   where additional actions are safe. A report-only correction never
+    #'   restores tools.
+    #' @param checkpoint Optional trusted, read-only zero-argument function.
+    #'   Return NULL while work is pending or a stable, non-empty string of
+    #'   up to 8192 characters summarizing independently checked evidence
+    #'   for this exact task and input revision. Requires `verify`. Checked
+    #'   before model calls and again at release. Evidence goes to the model
+    #'   as data and closes tool access, even when present on entry. To
+    #'   resume reporting after a stop, bind the same validated artifacts in
+    #'   a new call with an explicit budget and no allowed tools. Never send
+    #'   secrets. Missing, invalid or changed evidence blocks publication.
+    #' @param recover If TRUE, allow one extra attempt at a failed stateless
+    #'   model request within the original limits. Only before a tool starts
+    #'   or once tools are disabled for reporting. No stream, tool action,
+    #'   refusal or stateful request is replayed.
     #' @details A truncated native tool batch never starts. When possible,
     #'   the worker gets one opportunity to issue a smaller request from
     #'   the last complete history. After a successful tool result, an
@@ -192,8 +209,9 @@ Agent <- R6::R6Class(
     #' @return A generation result with task state and usage.
     run_isolated = function(task, allowed_tools = character(), max_turns = 3L,
                             max_tool_calls = 2L, max_tokens = 1024L, timeout = 60,
-                            hooks = NULL, direct_tool = NULL, reserve_final_turn = FALSE,
-                            verify = NULL, repair_hint = NULL) {
+                            hooks = NULL, direct_tool = NULL, reserve_final_turn = NULL,
+                            verify = NULL, repair_hint = NULL, checkpoint = NULL,
+                            recover = FALSE) {
       if (!is.character(task) || length(task) != 1L || is.na(task) || !nzchar(trimws(task))) {
         rlang::abort("Delegation requires a non-empty task.")
       }
@@ -218,8 +236,19 @@ Agent <- R6::R6Class(
       if (any(!vapply(selected, function(t) isTRUE(t$meta[["delegatable"]]), logical(1)))) {
         rlang::abort("Every allowed tool must explicitly opt in with meta$delegatable = TRUE.")
       }
+      automatic <- is.null(reserve_final_turn)
+      if (automatic) {
+        reserve_final_turn <- is.null(direct_tool) && max_turns >= 5L && length(selected) > 0L
+      }
       if (!isTRUE(reserve_final_turn) && !isFALSE(reserve_final_turn)) {
         rlang::abort("reserve_final_turn must be TRUE or FALSE.")
+      }
+      if (!isTRUE(recover) && !isFALSE(recover)) rlang::abort("recover must be TRUE or FALSE.")
+      if (isTRUE(recover) && !is.null(direct_tool)) {
+        rlang::abort("recover cannot be combined with direct_tool.")
+      }
+      if (!is.null(checkpoint) && (!is.function(checkpoint) || !is.function(verify))) {
+        rlang::abort("checkpoint requires a function and verify.")
       }
       if (reserve_final_turn && (max_turns < 2L || !is.null(direct_tool))) {
         rlang::abort("reserve_final_turn needs two or more turns without direct_tool.")
@@ -240,7 +269,8 @@ Agent <- R6::R6Class(
       }
       limits <- list(max_turns = max_turns, max_model_calls = max_turns,
                      strict_tools = TRUE, direct_tool = direct_tool,
-                     reserve_final_turn = reserve_final_turn,
+                     reserve_final_turn = reserve_final_turn, automatic = automatic,
+                     checkpoint = checkpoint, recover = recover,
                      verify = verify, repair_hint = repair_hint,
                      max_tool_calls = max_tool_calls, tool_starts = 0L,
                      deadline = proc.time()[["elapsed"]] + timeout)
