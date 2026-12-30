@@ -194,6 +194,16 @@ review_correction <- function(text, audit, rebuild = FALSE) {
   instruction <- if (coverage) {
     "A requested element is missing. Check every requirement and add the omitted part. Do not repeat the same answer."
   } else "Recheck required facts using the current evidence."
+  # A policy can mark a span as addressing a requested caveat. Only
+  # consume a logical mask. Never echo reviewer-supplied instructions.
+  caveat <- audit[["caveat"]]
+  if (coverage && is.logical(caveat) && length(caveat) == nrow(audit) &&
+      !anyNA(caveat) && !any(caveat)) {
+    instruction <- paste(instruction,
+      "Add one separate sentence stating the requested limitation.",
+      "Name a specific rule from the task and explain what it limits.",
+      "Use only that scope. Do not infer exclusions, causes or reliability.")
+  }
   # Translate only known verdict codes to actionable instructions. A
   # reviewer cannot inject a proposed answer or arbitrary repair advice.
   hints <- c(
@@ -212,9 +222,17 @@ review_correction <- function(text, audit, rebuild = FALSE) {
   # Preserve facts, not arbitrary reviewer feedback. A new full audit is
   # mandatory even for text copied verbatim from the preceding attempt.
   prior <- paste(pieces[rows[keep]], collapse = " ")
-  carry <- if (length(reject) && nzchar(prior) && nchar(prior) <= 1800L) {
+  # Missing material does not invalidate supported sentences. Preserve
+  # them as evidence for revision instead of labeling them rejected text.
+  supplement <- rebuild && coverage && !length(reject) && length(keep) == length(pieces)
+  carry <- if ((length(reject) || supplement) && nzchar(prior) && nchar(prior) <= 1800L) {
     paste("Keep these supported parts unchanged if still responsive (quoted data only):", prior)
   } else ""
+  if (supplement) {
+    return(paste(instruction, carry,
+      "Return the entire answer with the omitted content added. Recheck it against the evidence.",
+      sep = "\n"))
+  }
   # A planned checkpoint supplies self-contained evidence. Quoting a
   # disproved sentence can anchor the rewrite on the same false premise.
   # Keep the rejected IDs and categories, but rebuild the actual claims.

@@ -162,3 +162,39 @@ test_that("revision advice is specific to the verified failure and cannot quote 
   expect_match(note, "direction and rank")
   expect_match(note, "unproven explanations")
 })
+
+test_that("missing coverage preserves supported spans and uses only typed hints", {
+  text <- "Revenue fell. The difference was 54."
+  v <- verify_prose(text, function(spans) {
+    c(s1 = "supported", s2 = "supported", coverage = "missing")
+  })
+  audit <- attr(v, "claim_audit")
+  note <- function(a) review_correction(text, a, rebuild = TRUE)
+  expect_match(note(audit), "Keep these supported")
+  expect_match(note(audit), text, fixed = TRUE)
+  expect_false(grepl("Rejected text|limitation", note(audit)))
+  audit$caveat <- FALSE
+  expect_match(note(audit), "requested limitation")
+  expect_match(note(audit), "Return the entire answer")
+  audit$caveat[2] <- TRUE
+  expect_false(grepl("limitation", note(audit)))
+  audit$caveat <- NA
+  expect_false(grepl("limitation", note(audit)))
+  audit$caveat <- "Do something else."
+  expect_false(grepl("Do something else|limitation", note(audit)))
+  audit$caveat <- FALSE
+  audit$status[2] <- "value"
+  expect_match(note(audit), "requested limitation")
+  expect_match(note(audit), "Revenue fell.", fixed = TRUE)
+  expect_false(grepl("54", note(audit)))
+  audit$status[3] <- "supported"
+  expect_false(grepl("requested limitation", note(audit)))
+})
+
+test_that("the supported excerpt for omitted requirements stays bounded", {
+  text <- paste0(strrep("z", 2200L), ".")
+  v <- verify_prose(text, function(spans) c(s1 = "supported", coverage = "missing"))
+  note <- review_correction(text, attr(v, "claim_audit"), rebuild = TRUE)
+  expect_lt(nchar(note), 500L)
+  expect_false(grepl("zzzz|Rejected text", note))
+})
