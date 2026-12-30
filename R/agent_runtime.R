@@ -1663,7 +1663,7 @@ run_agent_runtime <- function(model,
                 "The host rejected the previous answer.", limits$repair_hint,
                 claim_feedback(limits$claim_audit),
                 if (!is.null(limits$review) && !pending) {
-                  review_correction(result$text, limits$claim_audit)
+                  review_correction(result$text, limits$claim_audit, rebuild = planned_review)
                 } else ""
               ))
               messages <- c(messages, list(report_note))
