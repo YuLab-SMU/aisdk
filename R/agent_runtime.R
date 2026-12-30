@@ -923,6 +923,8 @@ run_agent_runtime <- function(model,
   retried_pending <- FALSE
   report_only <- FALSE
   retried_answer <- FALSE
+  planned_review <- is.function(limits$review$checkpoint_calls)
+  retried_early <- FALSE
   closing <- retried_request <- FALSE
   evidence <- NULL
   feedback_count <- 0L
@@ -1009,7 +1011,12 @@ run_agent_runtime <- function(model,
         }
         feedback <- NULL
         if (is.function(limits$checkpoint)) {
+          if (planned_review) limits$review_floor <- 2 * (1 + limits$review$reserve)
           evidence <- isolated_checkpoint(limits, evidence)
+          if (planned_review && !is.null(evidence) && !is.list(evidence)) {
+            if (is.null(limits$draft_call)) limits$draft_call <- length(scope$records) + 1L
+            limits$review_floor <- if (retried_answer) 0 else 1 + limits$review$reserve
+          }
           if (!is.null(limits$review)) {
             turns_left <- min(turns_left, limits$max_model_calls - length(scope$records) -
                                 limits$review$reserve)
@@ -1069,6 +1076,9 @@ run_agent_runtime <- function(model,
             "Explicitly state any incomplete or unverified work."
           )
           request$messages <- c(messages, list(list(role = "user", content = note)))
+        } else if (planned_review) {
+          note <- review_work_budget(limits, length(scope$records))
+          request$messages <- c(messages, list(list(role = "user", content = note)))
         } else if (isTRUE(limits$reserve_final_turn) && length(tools) &&
                    (!isTRUE(limits$automatic) || turns_left <= 1L || tools_left == 0L)) {
           closing <- turns_left <= 1L || tools_left == 0L
@@ -1100,7 +1110,7 @@ run_agent_runtime <- function(model,
           } else "")
           request$messages <- c(messages, list(list(role = "user", content = note)))
         }
-        if (!closing && step == 0L && !is.null(limits$review$instructions)) {
+        if (!closing && (step == 0L || planned_review) && !is.null(limits$review$instructions)) {
           request$messages <- c(request$messages, list(list(
             role = "user", content = limits$review$instructions
           )))
@@ -1623,6 +1633,12 @@ run_agent_runtime <- function(model,
 
         if (is.function(limits$verify)) {
           pending <- is.function(limits$checkpoint) && is.null(evidence)
+          if (planned_review && pending && !retried_early && turns_left > 1L) {
+            # An early answer cannot spend the revision reserved for real evidence.
+            retried_early <- TRUE
+            recovery_note <- "Deliverables are pending. Finish the work using the allowed tools now."
+            next
+          }
           accepted <- if (pending) FALSE else isolated_verify(limits, result$text, evidence)
           expired <- proc.time()[["elapsed"]] >= limits$deadline
           if (!is.null(limits$review)) {
@@ -1635,6 +1651,7 @@ run_agent_runtime <- function(model,
           ))
           if (expired || !isTRUE(accepted)) {
             if (!expired && identical(accepted, FALSE) && !retried_answer &&
+                !(planned_review && pending) &&
                 !is.null(limits$repair_hint) && turns_left > 1L) {
               retried_answer <- TRUE
               report_note <- list(role = "user", content = paste(
@@ -1756,6 +1773,11 @@ run_agent_runtime <- function(model,
     }
     task_state$details$claim_audit <- limits$claim_audit
     if (!is.null(limits$review)) {
+      if (planned_review) {
+        task_state$details$report_reserve <- 2 * (1 + limits$review$reserve)
+        task_state$details$draft_call <- limits$draft_call
+        task_state$details$first_review_call <- limits$first_review_call
+      }
       task_state$details$review_calls <- sum(vapply(scope$records, function(call) {
         identical(call$purpose, "review")
       }, TRUE))

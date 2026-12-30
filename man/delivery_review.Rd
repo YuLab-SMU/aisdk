@@ -4,7 +4,14 @@
 \alias{delivery_review}
 \title{Bind pre-delivery artifact and answer checks to a worker}
 \usage{
-delivery_review(checkpoint, verify, confirm, reserve = 1L, instructions = NULL)
+delivery_review(
+  checkpoint,
+  verify,
+  confirm,
+  reserve = 1L,
+  instructions = NULL,
+  checkpoint_calls = NULL
+)
 }
 \arguments{
 \item{checkpoint}{Function of \code{ask}. Return NULL while work is pending,
@@ -21,9 +28,17 @@ not call a model. Used on release, including after hooks and on resume.}
 
 \item{reserve}{Number of model calls to leave for final verification.}
 
-\item{instructions}{Optional trusted guidance for the first tool turn only.
+\item{instructions}{Optional trusted guidance for the first tool turn.
+With a checkpoint plan it is refreshed on each pending tool turn.
 Describe the artifact contract and how to leave room for verification.
 It must be a nonempty string of at most 1024 characters.}
+
+\item{checkpoint_calls}{Optional trusted zero-argument function estimating
+the number of requests still needed to check the next set of artifacts.
+Return a nonnegative integer, decreasing the estimate as work is cached.
+Enables a protected budget for two report attempts, each with one writer
+and \code{reserve} verifier calls. Unused calls are never made just to fill
+the budget. Without this plan only final verification is reserved.}
 }
 \value{
 A host policy with checkpoint, verify and confirm callbacks.
@@ -41,4 +56,8 @@ messages and a positive output limit. It returns the completed text.
 Calls consume the same time and model allowance as the worker. Cache
 completed reviews by revision. During final evidence checks \code{ask} is
 NULL. Do not include secrets or reviewer output in repair instructions.
+With a checkpoint plan, the task state's \code{details} records
+\code{report_reserve} and, when reached, the 1-based positions \code{draft_call}
+and \code{first_review_call} in the shared model ledger. The latter is absent
+for a purely local verifier. These counters grant no additional calls.
 }

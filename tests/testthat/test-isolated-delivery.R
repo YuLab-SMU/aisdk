@@ -352,3 +352,54 @@ test_that("a host can explain the artifact contract on the first tool turn only"
   expect_false(grepl("Leave room", as.character(jsonlite::toJSON(x$requests[[2]]$messages))))
   expect_error(delivery_review(identity, identity, identity, instructions = ""), "guidance")
 })
+
+test_that("a planned review protects the full correction pair through artifact checks", {
+  run <- function(budget, extra = FALSE, estimate = function() 2L) {
+    x <- delivery_worker(list(delivery_action(), delivery_text("One. Extra."), delivery_text("One.")))
+    reader <- MockModel$new(rep(list(delivery_text("ok")), 5L))
+    read <- function(ask) ask(reader, list(list(role = "user", content = "check")), 200)
+    confirm <- function(text) if (identical(text, x$approved)) x$verdict else FALSE
+    p <- delivery_review(function(ask) {
+      if (!x$writes) return(NULL)
+      if (is.null(x$checked)) {
+        read(ask)
+        read(ask)
+        if (extra) read(ask)
+        x$checked <- TRUE
+      }
+      x$read()
+    }, function(text, ask) {
+      read(ask)
+      v <- verify_prose(text, function(spans) {
+        c(if (length(spans) == 2L) c(s1 = "supported", s2 = "cause") else c(s1 = "supported"),
+          coverage = "supported")
+      })
+      if (isTRUE(v)) {
+        x$approved <- text
+        x$verdict <- v
+      }
+      v
+    }, confirm, checkpoint_calls = estimate)
+    x$result <- x$run(max_turns = budget, review = p)
+    x
+  }
+  ok <- run(7)
+  expect_identical(ok$result$text, "One.")
+  expect_equal(ok$result$task_state$details$draft_call, 4L)
+  expect_equal(ok$result$task_state$details$first_review_call, 5L)
+  expect_equal(ok$result$task_state$details$report_reserve, 4L)
+  expect_length(ok$result$usage_records, 7L)
+  expect_match(paste(unlist(ok$requests[[1]]$messages), collapse = " "), "including this one: 1")
+  expect_match(paste(unlist(ok$requests[[3]]$messages), collapse = " "), "Keep these supported.*One[.]")
+  expect_null(ok$requests[[3]]$tools)
+  low <- run(6)
+  expect_equal(low$writes, 0L)
+  expect_identical(low$result$decision$reason, "checkpoint_budget")
+  extra <- run(7, TRUE)
+  expect_identical(extra$result$decision$reason, "review_budget")
+  expect_length(extra$result$usage_records, 3L)
+  expect_identical(extra$result$text, "")
+  bad <- run(7, estimate = function() -1L)
+  expect_identical(bad$result$decision$reason, "checkpoint_error")
+  expect_equal(bad$writes, 0L)
+})

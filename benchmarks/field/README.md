@@ -354,3 +354,26 @@ No fluency credit. The scorer also checks numerical values, clean replay,
 bar geometry and a shuffled subset. Compare totals on complete pairs and
 also report all attempts and missing usage. Review tokens are included
 in total tokens. Avoid counting them twice.
+
+### Protected review budget
+
+Run each of batches 12 through 15 in a new directory. Each batch contains
+two fresh problems, two worker models and both arms of each pair. Inputs
+come from R datasets, MASS, boot and ggplot2. The protocol, worker limits
+and scorer above are unchanged. Prepare all batches before the first live
+run. Freeze the installed packages and retain their source revisions.
+
+```sh
+python3 -B finish_suite.py "$OUT" 12 prepare --image "$IMAGE"
+python3 -B finish_suite.py "$OUT" 12 run
+python3 -B finish_suite.py "$OUT" 12 mask
+# Fill review-12/ratings.csv using only the packet, before opening key.json.
+python3 -B finish_suite.py "$OUT" 12 grade
+```
+
+With a planned review the last four calls are protected for writing,
+verification, correction and a second verification. A passing draft
+finishes early. Record both the first prose check and the total number of
+calls. Count budget stops and absent reports as failed deliveries. A fresh
+run of a previously failed case is diagnostic and never enters the blind
+cohort.

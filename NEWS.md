@@ -1,5 +1,10 @@
 # aisdk (development version)
 
+* `delivery_review(checkpoint_calls = ...)` protects both writing and
+  verification attempts from artifact work and reviewer retries. Pending
+  tool turns see their current allowance. A correction can retain verified
+  spans and must pass the full review again. Task details record when
+  drafting and model verification first started.
 * `delivery_review()` lets an isolated worker fix artifacts before closing
   its tools and revising a report. Independent requests share the existing
   deadline, model limit and usage ledger. `verify_prose()` requires a verdict
