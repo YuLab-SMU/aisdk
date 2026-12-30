@@ -196,11 +196,21 @@ python3 -B delivery_review.py join delivery-inputs delivery-runs review
 The CLI runs a native tool loop using the baseline provider. Both arms get
 the same clean replay preview of their own work, including the rendered
 plot. It checks that the submitted script regenerates the table and pixels
-from the visible data. The isolated worker also closes tool access on a
+from the visible data. Both receive actionable feedback for the requested
+CSV schema, replay failures, ink near the canvas edges or bars inconsistent
+with the submitted numbers. These visual heuristics can flag tight but
+readable margins and miss overlapping labels. The isolated worker uses
+`list(feedback = ...)` while corrections are possible, closes tool access on a
 stable checkpoint, checks the report against its own table, and may correct
 it or recover a lost inference within the original limits. A coherent but
 incorrect calculation can pass this local check. Only the external scorer
 has independent expected values. Never run submitted code on the host.
+
+For a separate set of tasks on paired ratings, rolling windows with gaps
+and longitudinal measurements, install lme4 and run
+`Rscript --vanilla delivery_data.R refresh-inputs refresh`. Use that input
+directory and new, empty output and review paths for the same workflow.
+Archive the frozen scripts and inputs along with the scores for each run.
 
 Report script transfer, completed deliveries and fully reviewed results
 separately. The automatic bar detector compares the silhouette against

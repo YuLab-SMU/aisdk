@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 from PIL import Image
 
-from delivery_gate import numeric_rows, digest_plot
+from delivery_gate import numeric_rows, bar_check, plot_feedback
 
 
 @lru_cache(None)
@@ -44,6 +44,22 @@ def reference(path):
         d["error"] = (d.mag - by.transform("mean")).abs() * n / (n - 1)
         out = d.groupby("band").error.agg(["size", "mean"])
         out = out[out["size"] >= 35]
+    elif path.stem == "ratings":
+        by = x.groupby(["dept", "d", "service"]).y.agg(["size", "mean"])
+        eligible = by["size"].unstack(fill_value=0).min(axis=1) >= 3
+        means = by["mean"].unstack()[eligible]
+        out = (means[1] - means[0]).abs().groupby(level="dept").agg(["size", "median"])
+        out = out[out["size"] >= 5].rename(columns={"median": "mean"})
+    elif path.stem == "markets":
+        levels = x.set_index("day").sort_index()[["DAX", "SMI", "CAC", "FTSE"]]
+        levels = levels.reindex(range(levels.index.min(), levels.index.max()+1))
+        drops = (1 - levels / levels.rolling(20).max()) * 100
+        out = pd.DataFrame(dict(size=drops.count(), mean=drops.quantile(.9)))
+        out.index = range(1, 5)
+    elif path.stem == "growth":
+        z = x.pivot(index=["Diet","Chick"], columns="Time", values="weight")[[0,8,20]].dropna()
+        delta = ((z[20]-z[8])/12 - (z[8]-z[0])/8).abs()
+        out = delta.groupby(level="Diet").agg(["size", "median"]).rename(columns={"median":"mean"})
     else:
         raise ValueError(path)
     return [(int(g), int(r["size"]), float(r["mean"])) for g, r in out.iterrows()]
@@ -57,47 +73,6 @@ def table_ok(path, ref):
             for (a, b, c), (k, n, v) in zip(data, ref))
     except (ValueError, OSError, TypeError, csv.Error, OverflowError):
         return False
-
-
-def bar_check(path, ref):
-    """Recover the solid bar silhouettes and compare with the oracle, in order.
-    The printed labels, units, text collisions and axis range need visual review."""
-    try:
-        digest_plot(path)
-        with Image.open(path) as im:
-            rgb = np.array(im.convert("RGB"), dtype=np.int32)
-    except (ValueError, OSError, Image.DecompressionBombError):
-        return "no image"
-    # Detect a common non-background fill, ignoring axes and anti-aliased edges.
-    h, w, _ = rgb.shape
-    index = (rgb[:, :, 0] << 16) + (rgb[:, :, 1] << 8) + rgb[:, :, 2]
-    colors, areas = np.unique(index, return_counts=True)
-    target = np.array([r[2] for r in ref])
-    for color in colors[np.argsort(areas)[::-1][:8]]:
-        if min(color >> 16, (color >> 8) & 255, color & 255) > 225:
-            continue
-        pixels = index == color
-        valid = pixels.sum(axis=0) >= max(6, int(0.012 * h))
-        starts = np.where(valid & ~np.r_[False, valid[:-1]])[0]
-        ends = np.where(valid & ~np.r_[valid[1:], False])[0] + 1
-        spans = [(a, b) for a, b in zip(starts, ends) if b - a >= max(3, w * .10 / len(ref))]
-        if len(spans) != len(ref):
-            continue
-        bounds = []
-        for a, b in spans:
-            lines = np.flatnonzero(pixels[:, a:b].mean(axis=1) > .46)
-            if len(lines) == 0:
-                break
-            bounds.append((lines[0], lines[-1]))
-        if len(bounds) != len(ref):
-            continue
-        tops, bases = np.array(bounds).T
-        heights = bases - tops + 1
-        fit = np.dot(target, heights) / np.dot(target, target)
-        if (np.ptp(bases) <= max(3, .01*h) and heights.max() >= .2*h and
-                np.max(np.abs(heights - fit * target)) <= max(3, .018*heights.max())):
-            return "match"
-    return "review"
 
 
 def reported_numbers(text, ref):
@@ -139,7 +114,7 @@ def controls(root):
     from tempfile import TemporaryDirectory
     from PIL import ImageDraw
     with TemporaryDirectory() as tmp:
-        for name in ("quakes", "survey", "weather"):
+        for name in sorted(x.stem for x in root.glob("*.csv")):
             orig, held = [reference(folder / (name + ".csv")) for folder in (root, root / "hold")]
             assert orig != held
             for truth in (orig, held):
@@ -160,9 +135,14 @@ def controls(root):
                     for j, (_, _, v) in enumerate(truth):
                         x = int(1100 * j / len(truth)) + 10
                         height = int(500 * v / peak * (.4 if bad and j == 0 else 1))
-                        draw.rectangle((x,550-height,x+24,550), fill="steelblue")
+                        draw.rectangle((x,550-height,x+int(490/len(truth)),550), fill="steelblue")
                     canvas.save(img)
                     assert (bar_check(img, truth) == "match") != bad
+                    assert bool(plot_feedback(img, truth)) == bad
+                    if not bad:
+                        draw.line((2,0,50,0),fill="black",width=2)
+                        canvas.save(img)
+                        assert "margin" in plot_feedback(img, truth)
                 assert not reported_numbers("no results", truth)
                 assert reported_numbers(" ".join(f"{g} {n} {v:.2f}" for g,n,v in truth if v == peak), truth)
 

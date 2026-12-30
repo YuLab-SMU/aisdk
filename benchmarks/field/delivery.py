@@ -12,9 +12,10 @@ RULES = (
     "You are maintaining a reproducible offline R project. Read input.csv and keep it intact. "
     "Use the terminal to create analysis.R, result.csv and plot.png. Rscript --vanilla analysis.R "
     "must regenerate both outputs on future refreshes of the same columns in any row order. "
-    "Use numeric CSV columns group,n,value with headers and no rounding. "
+    "Use exactly the numeric CSV columns group,n,value with headers and no rounding. "
     "Plot value by increasing group: vertical bars starting at zero, one solid contrasting fill on "
-    "white, a readable title, every group label and clear units. The host will attach your table "
+    "white, a short readable title, every group label and clear units. Leave blank margins, "
+    "use short labels or rotate them so none are skipped or clipped. The host will attach your table "
     "and rendered chart after a successful clean replay. Check them. "
     "Answer in English in at most 80 words. Give every highest group by its numeric key, its value "
     "to two decimals with units and its n, and one concrete limitation. "
@@ -40,6 +41,28 @@ QUESTIONS = {
         "in its band, leaving that event out. For bands with at least 35 eligible events report the "
         "numeric lower bound, event count and mean absolute prediction error in magnitude units.")
 }
+REFRESH = {
+    "ratings": (
+        "Which department (dept) has the largest typical service gap in teaching ratings? Within "
+        "each department, keep instructors (d) with at least 3 ratings (y) for service 0 and at "
+        "least 3 for service 1. For each eligible instructor in that department take the absolute "
+        "difference between their two mean ratings. For departments with at least 5 eligible "
+        "instructors report department number, eligible instructor count and the median of these "
+        "absolute gaps in rating points."),
+    "markets": (
+        "Which market has the largest 90th percentile of trailing drawdown? Assign numeric keys "
+        "1=DAX, 2=SMI, 3=CAC, 4=FTSE. For each day with all 20 consecutive integer day IDs ending "
+        "that day present, use 100 times (1 minus current level divided by the maximum within those "
+        "20 days). Discard incomplete windows, including those across gaps. For each key report "
+        "number of valid windows and the 90th percentile of drawdown in percent, using linear "
+        "interpolation (R quantile type 7)."),
+    "growth": (
+        "For which Diet is the median absolute change in daily weight gain between two periods "
+        "largest? Match by Chick within Diet. Keep chicks measured at all of days 0, 8 and 20 "
+        "(Time) and ignore other days. For each chick take the absolute difference between the "
+        "day 8 to 20 gain per day and the day 0 to 8 gain per day. For each diet report the "
+        "numeric Diet, eligible chick count and median of those absolute differences in grams per day.")
+}
 RUBRIC = [
     "All runs count. Strict completion requires a nonempty normal end, the worktree, a clean "
     "original replay and a clean held replay matching the independent table and PNG checks.",
@@ -49,6 +72,8 @@ RUBRIC = [
     "Review anonymized conclusions on the original snapshot. Require all maxima identified by "
     "numeric key, n, correct value within 0.00501 with units, <=80 whitespace-separated words, "
     "a specific relevant limitation, no unsupported material claims or contradictory result.",
+    "Both arms receive the same pending preflight feedback about schema, reproducibility, "
+    "margins and bar heights against the worker's table. No reference answers are disclosed.",
     "The common preview uses no scoring oracle. Only the isolated arm has automatic tool closure, "
     "one local report check and correction, and safe inference retry inside the original limits.",
 ]
@@ -68,7 +93,7 @@ def run_pair(config, pair):
         (target / "input.sha256").write_text(sha(target / "visible.csv"))
         (target / "delivery.json").write_text(json.dumps(dict(image=config.image)))
         (target / "rules.txt").write_text(RULES + "\n")
-        (target / "question.txt").write_text(QUESTIONS[task] + "\n")
+        (target / "question.txt").write_text(config.questions[task] + "\n")
         try:
             with box(config.image, "input.csv", data) as cid:
                 ok = run_driver(config.out / "trial.R", cid, arm, MODELS[model], target,
@@ -97,6 +122,11 @@ def main():
     config.libs = dict(cli=config.base.resolve(), isolated=config.current.resolve())
     versions = {k: sha(lib / "aisdk/R/aisdk.rdb") for k, lib in config.libs.items()}
     config.image = docker("image","inspect",config.image,"--format","{{.Id}}").decode().strip()
+    selected = set(x.stem for x in config.root.glob("*.csv"))
+    questions = REFRESH if selected == set(REFRESH) else QUESTIONS
+    if selected != set(questions):
+        raise ValueError("Expected one complete delivery suite")
+    config.questions = questions
     controls(config.root)
     config.out.mkdir(parents=True)
     scripts = ["paired.py", "delivery.py", "delivery_gate.py", "delivery.R", "trial.R",
@@ -105,14 +135,14 @@ def main():
         (config.out / name).write_bytes((HERE / name).read_bytes())
     # At most one pair per model at a time. Counterbalance which arm starts.
     pairs = []
-    for i, task in enumerate(QUESTIONS):
+    for i, task in enumerate(questions):
         for j, model in enumerate(MODELS):
             order = ["cli","isolated"]
             if (i+j) % 2:
                 order.reverse()
             pairs.append([f"{task}-{model}-{arm}" for arm in order])
     jobs = [job for pair in pairs for job in pair]
-    manifest = dict(jobs=jobs, pairs=pairs, image=config.image, models=MODELS, questions=QUESTIONS,
+    manifest = dict(jobs=jobs, pairs=pairs, image=config.image, models=MODELS, questions=questions,
                     rules=RULES, rubric=RUBRIC, libraries=versions, seconds=300, max_tokens=4096,
                     turns=9, calls=28, workers=config.workers, temperature=.7,
                     inputs={str(x.relative_to(config.root)): sha(x) for x in sorted(config.root.rglob("*.csv"))},

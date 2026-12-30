@@ -191,7 +191,11 @@ Agent <- R6::R6Class(
     #' @param checkpoint Optional trusted, read-only zero-argument function.
     #'   Return NULL while work is pending or a stable, non-empty string of
     #'   up to 8192 characters summarizing independently checked evidence
-    #'   for this exact task and input revision. Requires `verify`. Checked
+    #'   for this exact task and input revision. To keep work pending with
+    #'   an actionable diagnostic, return `list(feedback = "Check the labels")`.
+    #'   Supply trusted instructions of at most 1024 characters. Never copy
+    #'   untrusted tool output into feedback. Only the current request sees
+    #'   the diagnostic. It cannot reopen tools. Requires `verify`. Checked
     #'   before model calls and again at release. Evidence goes to the model
     #'   as data and closes tool access, even when present on entry. To
     #'   resume reporting after a stop, bind the same validated artifacts in

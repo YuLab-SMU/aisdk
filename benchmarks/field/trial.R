@@ -97,6 +97,9 @@ bare <- function() {
     input <- messages
     if (delivery) {
       evidence <- delivery_snapshot()
+      if (is.list(evidence)) evidence <- paste(
+        "The host check is still pending. Correct the following issue and recheck the work.",
+        evidence$feedback, sep = "\n")
       if (!is.null(evidence)) input <- c(messages, list(list(role = "user", content = evidence)))
     }
     result <- meter$do_generate(list(messages=input, temperature=0.7,

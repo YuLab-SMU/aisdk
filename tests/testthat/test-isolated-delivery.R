@@ -171,3 +171,37 @@ test_that("failed and late checks cannot fail open", {
   expect_identical(checked$decision$reason, "verification_error")
   expect_length(y$requests, 1L)
 })
+
+test_that("pending diagnostics guide work without approving it or reopening closed tools", {
+  x <- delivery_worker(list(delivery_action(), delivery_text()))
+  note <- "Please check the visible margins."
+  read <- function() if (!x$writes) list(feedback = note) else x$read()
+  out <- x$run(checkpoint = read, verify = function(t) TRUE)
+  contains <- function(y) grepl(note, as.character(jsonlite::toJSON(y)), fixed = TRUE)
+  expect_true(contains(x$requests[[1L]]$messages))
+  expect_false(contains(x$requests[[2L]]$messages))
+  expect_false(contains(out$messages_added))
+  expect_equal(x$writes, 1L)
+  expect_length(x$requests[[2L]]$tools, 0L)
+  expect_identical(out$task_state$details$checkpoint_feedback, 1L)
+  expect_identical(out$task_state$status, "completed")
+
+  y <- delivery_worker(list(delivery_text()))
+  y$evidence <- list(feedback = note)
+  out <- y$run(checkpoint = y$read, verify = function(t) TRUE)
+  expect_identical(out$decision$reason, "checkpoint_missing")
+  expect_false(out$task_state$details$checkpoint_used)
+  for (invalid in list(list(feedback = ""), list(feedback = NA_character_),
+                       list(feedback = strrep("a", 1025)), list(feedback = note, ok = TRUE))) {
+    z <- delivery_worker(list(delivery_text()))
+    r <- z$run(checkpoint = function() invalid, verify = function(t) TRUE)
+    expect_identical(r$decision$reason, "checkpoint_error")
+    expect_length(z$requests, 0L)
+  }
+  a <- delivery_worker(list(function(p) { a$evidence <- list(feedback = note); delivery_text() }))
+  a$evidence <- "ready"
+  r <- a$run(checkpoint = a$read, verify = function(t) TRUE)
+  expect_identical(r$decision$reason, "checkpoint_changed")
+  expect_identical(r$text, "")
+  expect_length(a$requests, 1L)
+})

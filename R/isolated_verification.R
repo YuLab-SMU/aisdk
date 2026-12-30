@@ -8,6 +8,13 @@ isolated_block <- function(reason) {
 isolated_checkpoint <- function(limits, prior) {
   value <- tryCatch(limits$checkpoint(), error = function(e) isolated_block("checkpoint_error"))
   if (proc.time()[["elapsed"]] >= limits$deadline) isolated_block("timeout")
+  if (is.list(value) && !is.object(value) && identical(names(value), "feedback")) {
+    note <- value[[1L]]
+    if (!is.character(note) || length(note) != 1L || is.na(note) ||
+        nchar(note) > 1024L || !nzchar(trimws(note))) isolated_block("checkpoint_error")
+    if (!is.null(prior)) isolated_block("checkpoint_changed")
+    return(list(feedback = note))
+  }
   if (!is.null(value) && (!is.character(value) || length(value) != 1L || is.na(value) ||
                           nchar(value) > 8192L || !nzchar(trimws(value)))) {
     isolated_block("checkpoint_error")

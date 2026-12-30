@@ -18,15 +18,19 @@ delivery_snapshot <- function() {
     checker <- file.path(dirname(path), "delivery_gate.py")
     stopifnot(file.exists(checker))
     result <- processx::run("python3", c("-B", checker, path, id, hashes[-1]), timeout = 65000)
-    log$table <- jsonlite::fromJSON(result$stdout)
+    checked <- jsonlite::fromJSON(result$stdout)
+    log$table <- checked$table
+    log$feedback <- checked$feedback
+    log$preview <- isTRUE(checked$preview) || !is.null(log$table)
     log$signature <- hashes
     log$checks <- c(log$checks, list(list(turn = length(log$requests), hashes = hashes,
-                                         accepted = !is.null(log$table))))
+                                         accepted = !is.null(log$table), feedback = log$feedback)))
   }
-  if (is.null(log$table)) return(NULL)
+  if (!log$preview) return(list(feedback = log$feedback))
   png <- file.path(path, "inspected.png")
   encoded <- jsonlite::base64_enc(readBin(png, "raw", 1500000L))
   log$image <- paste0("data:image/png;base64,", gsub("[[:space:]]", "", encoded))
+  if (!is.null(log$feedback)) return(list(feedback = log$feedback))
   paste("The script reproduced this table and chart from input.csv in a fresh container.",
         "Numerical correctness and interpretation still require review. group, n, value:",
         jsonlite::toJSON(log$table, digits = NA), "Revision:", paste(hashes[-1], collapse = " "),
