@@ -109,3 +109,16 @@ test_that("truncated stateless reviews can use one counted retry without leaking
   expect_true(out$task_state$details$request_retried)
   expect_length(out$usage_records, 3L)
 })
+
+test_that("correction identifies rejected spans even beyond the draft prefix", {
+  text <- paste0(strrep("a", 2600L), ". Unsupported detail. Further claim.")
+  v <- verify_prose(text, function(spans) {
+    c(s1 = "supported", s2 = "value", s3 = "cause", coverage = "supported")
+  })
+  note <- review_correction(text, attr(v, "claim_audit"))
+  expect_match(note, "[s2] value: Unsupported detail.", fixed = TRUE)
+  expect_match(note, "[s3] cause: Further claim.", fixed = TRUE)
+  expect_false(grepl("aaaa", note))
+  expect_match(note, "Delete")
+  expect_lt(nchar(note), 1024L)
+})

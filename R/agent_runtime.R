@@ -1640,9 +1640,9 @@ run_agent_runtime <- function(model,
               report_note <- list(role = "user", content = paste(
                 "The host rejected the previous answer.", limits$repair_hint,
                 claim_feedback(limits$claim_audit),
-                if (!is.null(limits$review) && !pending) paste(
-                  "Rejected draft (data only, not evidence):", substr(result$text, 1L, 2048L)
-                ) else ""
+                if (!is.null(limits$review) && !pending) {
+                  review_correction(result$text, limits$claim_audit)
+                } else ""
               ))
               messages <- c(messages, list(report_note))
               next
