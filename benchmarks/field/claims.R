@@ -28,18 +28,30 @@ claim_format <- function(unit) {
     "[limit] Support is thinnest in group S (n=L).", sep = "\n")
 }
 
+# Preserve the wire format used by earlier report trials. Both the producer
+# and the reader use these markers. The table occupies its own line.
+claim_groups_label <- "Distinct input groups before filtering:"
+claim_rows_label <- "Submitted rows in group,n,value order:"
+
+claim_snapshot <- function(table, observed, revision) {
+  paste("Visible outputs reproduced. Check the chart and the calculations.",
+        paste(claim_groups_label, paste(observed, collapse = " ")),
+        claim_rows_label, jsonlite::toJSON(table, digits = NA),
+        "Revision:", paste(revision, collapse = " "), sep = "\n")
+}
+
 # Render from the textual checkpoint only. The independent claim_checks()
 # verifier uses the native replay table and original input keys. Neither
 # function can inspect the scoring data.
 claim_report <- function(evidence, unit) {
   lines <- strsplit(evidence, "\n", fixed = TRUE)[[1L]]
-  read_value <- function(prefix) {
-    s <- lines[startsWith(lines, prefix)]
-    stopifnot(length(s) == 1L)
-    trimws(substring(s, nchar(prefix) + 1L))
-  }
-  keys <- strsplit(read_value("Distinct input groups before filtering:"), " ", fixed = TRUE)[[1L]]
-  x <- jsonlite::fromJSON(read_value("Submitted rows in group,n,value order:"))
+  stopifnot(length(lines) == 6L, startsWith(lines[2L], paste0(claim_groups_label, " ")),
+            identical(lines[3L], claim_rows_label), identical(lines[5L], "Revision:"),
+            nzchar(lines[6L]))
+  keys <- strsplit(trimws(substring(lines[2L], nchar(claim_groups_label) + 1L)),
+                   " ", fixed = TRUE)[[1L]]
+  stopifnot(length(keys) > 0L, !anyDuplicated(keys))
+  x <- jsonlite::parse_json(lines[4L], simplifyVector = TRUE)
   stopifnot(is.matrix(x), ncol(x) == 3L, nrow(x) >= 2L)
   x <- x[order(x[,1]), , drop = FALSE]
   first <- which.max(x[,3])

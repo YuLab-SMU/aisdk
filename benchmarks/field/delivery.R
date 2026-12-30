@@ -32,10 +32,7 @@ delivery_snapshot <- function() {
   log$image <- paste0("data:image/png;base64,", gsub("[[:space:]]", "", encoded))
   if (!is.null(log$feedback)) return(list(feedback = log$feedback))
   if (claims) {
-    return(paste("Visible outputs reproduced. Check the chart and the calculations.",
-                 paste("Distinct input groups before filtering:", paste(observed, collapse = " ")),
-                 "Submitted rows in group,n,value order:", jsonlite::toJSON(log$table, digits = NA),
-                 "Revision:", paste(hashes[-1], collapse = " "), sep = "\n"))
+    return(claim_snapshot(log$table, observed, hashes[-1]))
   }
   paste("The script reproduced this table and chart from input.csv in a fresh container.",
         "Numerical correctness and interpretation still require review. group, n, value:",

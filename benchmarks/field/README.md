@@ -300,3 +300,12 @@ cannot establish that a terminated run used zero tokens.
 
 Run `python3 -B verify_meter.py` for a local fault test. It stops a disposable
 R process during its second simulated request and checks the surviving ledger.
+
+### Checkpoint round trip and fresh series
+
+Run `Rscript --vanilla verify_claim_reports.R` in this directory to check
+the real checkpoint producer and reader together, including tied values,
+changed counts and invalid line boundaries. A separate `inputs/d` trial uses
+quarterly gas consumption with three models. Repeat the commands for suite
+`c` with `d` in all directory names. Keep live scores separate from any
+offline recovery of earlier checkpoints.

@@ -54,3 +54,10 @@ emit("c", "runs", runs, with(runs, !(Run %% 4 == 0 & Run > 10 & group != 2)))
 geyser <- as.data.frame(datasets::faithful)
 geyser$group <- geyser$waiting %/% 5 * 5
 emit("c", "geyser", geyser, with(geyser, waiting %% 5 != 4 & eruptions < 4.85))
+
+# Fresh paired validation of the host checkpoint path.
+v <- datasets::UKgas
+gas <- data.frame(year = floor(as.numeric(time(v))), quarter = as.integer(cycle(v)),
+                  consumption = as.numeric(v))
+gas$group <- (gas$year - min(gas$year)) %/% 4 + 1
+emit("d", "gas", gas, with(gas, !(year %% 4 == 2 & quarter == 2)))

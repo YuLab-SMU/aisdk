@@ -50,7 +50,13 @@ SUITES = [
         "In each group, trim eruptions to the inclusive 10th to 90th percentiles (type 7) "
         "of that group, retaining ties. For groups with at least 10 retained events, report "
         "their number and the root mean squared deviation of retained eruptions from "
-        "their retained median.", "minutes"))
+        "their retained median.", "minutes")),
+    dict(gas=(
+        "Use only years containing all four quarters. For each such year take the geometric "
+        "mean of consumption in quarters 1 and 4 divided by the geometric mean in quarters "
+        "2 and 3. Subtract one from this ratio and multiply by 100. In groups with at least "
+        "3 complete years report their count and the median of those annual percentages.",
+        "percentage points"))
 ]
 
 TASKS = {name: spec for suite in SUITES for name, spec in suite.items()}
@@ -117,6 +123,11 @@ def compute(name, x):
         v = (y.eruptions - y.groupby("group").eruptions.transform("median")).pow(2).groupby(y.group)
         out = pd.DataFrame(dict(size=v.size(), mean=np.sqrt(v.mean())))
         return out[out["size"] >= 10]
+    if name == "gas":
+        y = x.pivot(index=["group","year"], columns="quarter", values="consumption").dropna()
+        annual = (np.sqrt(y[1]*y[4]/(y[2]*y[3])) - 1)*100
+        out = annual.groupby(level=0).agg(["size","median"]).rename(columns={"median":"mean"})
+        return out[out["size"] >= 3]
     raise ValueError(name)
 
 
