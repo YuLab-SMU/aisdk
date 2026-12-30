@@ -74,6 +74,8 @@ def mask(base, plan, batch, prefix):
 
 def grade(base, plan, batch, prefix):
     rows = []
+    provider = plan['settings'].get('provider', 'westlakehpc')
+    assert provider in ('westlakehpc', 'workbuddy')
     keys = read(prefix/'key.json')
     with (prefix/'ratings.csv').open() as stream:
         ratings = list(csv.DictReader(stream))
@@ -92,10 +94,13 @@ def grade(base, plan, batch, prefix):
             assert len(usage)==len(trace['requests'])
         complete = trace.get('status')=='completed' and bool(trace.get('text','').strip())
         known = [r for r in usage if r.get('tokens') is not None]
+        expected = {'worker': [plan['models'][job['key']]],
+                    'review': [plan['settings'][k] for k in ('caption','reviewer')]}
+        for r in usage:
+            if r.get('returned_model') is not None:
+                assert r['returned_model'] in [provider+'/'+m for m in expected[r['role']]]
         for r in known:
-            assert r['tokens']==r['prompt']+r['output'] and r['returned_model'] in (
-                ['westlakehpc/'+plan['models'][job['key']]] if r['role']=='worker' else
-                ['westlakehpc/'+plan['settings'][k] for k in ('caption','reviewer')])
+            assert r['tokens']==r['prompt']+r['output'] and r.get('returned_model')
         assert len(usage)<=plan['limits']['calls'] and (arm!='cli' or all(r['role']=='worker' for r in usage))
         ref = read(base/'cases'/f'{name}-clean.json')
         raw = inspect(root,ref)

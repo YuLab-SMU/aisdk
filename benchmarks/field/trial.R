@@ -38,7 +38,8 @@ publish_json <- function(x, name) {
 save_usage <- function() {
   entries <- lapply(log$requests, function(q) {
     list(tokens = q$tokens, reason = q$reason, prompt = q$prompt,
-         output = q$output, returned_model = q$returned_model, role = q$role)
+         output = q$output, returned_model = q$returned_model, role = q$role,
+         elapsed = q$elapsed, error_class = q$error_class)
   })
   publish_json(entries, "usage.json")
 }
@@ -54,10 +55,16 @@ if (claims) {
   task <- paste(task, claim_format(unit), sep = "\n")
 }
 gateway <- create_custom_provider("magpie", "http://127.0.0.1:3425/v1", supports_native_tools = TRUE)
-backend <- gateway$language_model(paste0("westlakehpc/", model_id))
+provider <- if (analysis_mode && !is.null(config$provider)) config$provider else "westlakehpc"
+stopifnot(length(provider) == 1L, provider %in% c("westlakehpc", "workbuddy"))
+route <- function(id) {
+  stopifnot(is.character(id), length(id) == 1L, grepl("^[a-zA-Z0-9._-]+$", id))
+  gateway$language_model(paste(provider, id, sep = "/"))
+}
+backend <- route(model_id)
 if (analysis_mode) {
-  reader <- gateway$language_model(paste0("westlakehpc/", config$reviewer))
-  critic <- gateway$language_model(paste0("westlakehpc/", config$caption))
+  reader <- route(config$reviewer)
+  critic <- route(config$caption)
 }
 meter_class <- R6::R6Class("Meter", inherit = LanguageModelV1, public = list(
   audit = FALSE,
@@ -88,10 +95,16 @@ meter_class <- R6::R6Class("Meter", inherit = LanguageModelV1, public = list(
     prompt_bytes <- nchar(jsonlite::toJSON(params$messages, auto_unbox = TRUE), type = "bytes")
     save_usage()
     client <- if (self$caption) critic else if (self$audit) reader else backend
-    response <- client$do_generate(params)
+    started <- left()
+    response <- tryCatch(client$do_generate(params), error = function(e) {
+      log$requests[[n]]$elapsed <- started - left()
+      log$requests[[n]]$error_class <- class(e)[[1L]]
+      save_usage()
+      stop(e)
+    })
     log$requests[[n]] <- list(tokens = response$usage$total_tokens, role = role, reason = response$finish_reason,
                               prompt = response$usage$prompt_tokens, output = response$usage$completion_tokens,
-                              returned_model = response$raw_response$model)
+                              returned_model = response$raw_response$model, elapsed = started - left())
     save_usage()
     # The raw arm decodes wire arguments itself. Retain original JSON for
     # an offline transport audit against both the old and the new parser.

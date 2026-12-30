@@ -43,7 +43,7 @@ def setup(base, image):
                 reviewer=MODELS['qwen'], caption=MODELS['glm'])
 
 
-def trial(base, settings, name, unit, request, key, arm, original, held=None, prior=None):
+def trial(base, settings, name, unit, request, key, arm, original, held=None, prior=None, models=MODELS):
     work = base/'runs'/f'{name}-{key}-{arm}'
     work.mkdir()
     (work/'question.txt').write_text(request.strip()+'\n')
@@ -54,7 +54,7 @@ def trial(base, settings, name, unit, request, key, arm, original, held=None, pr
     (work/'analysis.json').write_text(json.dumps(dict(**settings,unit=unit)))
     with box(settings['image'], 'input.csv',original) as cid:
         if prior: put(cid,'analysis.R',prior)
-        run_driver(work.parent/'trial.R',cid,arm,MODELS[key],work,LIMITS['calls'],LIMITS['output'])
+        run_driver(work.parent/'trial.R',cid,arm,models[key],work,LIMITS['calls'],LIMITS['output'])
     if (work/'analysis.R').exists():
         for mode,data in [('clean',original),('hold',held)]:
             if data:
@@ -93,9 +93,10 @@ def prepare(base, image):
     (base/'plan.json').write_text(json.dumps(plan,indent=2))
 
 
-def execute(base,batch):
+def execute(base, batch, models=MODELS, workers=2):
     plan = json.loads((base/'plan.json').read_text())
-    assert plan['models']==MODELS and plan['limits']==LIMITS and plan['rules']==RULES
+    assert plan['models']==models and plan['limits']==LIMITS and plan['rules']==RULES
+    assert 1 <= workers <= 12
     assert all(sha(base/f)==h for f,h in plan['sha256'].items())
     assert all(sha(HERE/f)==h for f,h in plan['scripts'].items())
 
@@ -104,8 +105,8 @@ def execute(base,batch):
         src = base/'cases'
         for arm in job['arms']:
             trial(base,plan['settings'],name,job['unit'],(src/f'{name}.txt').read_text(),job['key'],arm,
-                  (src/f'{name}.csv').read_bytes(),(src/f'{name}-held.csv').read_bytes())
-    with ThreadPoolExecutor(max_workers=2) as pool:
+                  (src/f'{name}.csv').read_bytes(),(src/f'{name}-held.csv').read_bytes(),models=models)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
         list(pool.map(pair,[job for job in plan['schedule'] if job['batch']==batch]))
 
 

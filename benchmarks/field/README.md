@@ -377,3 +377,39 @@ finishes early. Record both the first prose check and the total number of
 calls. Count budget stops and absent reports as failed deliveries. A fresh
 run of a previously failed case is diagnostic and never enters the blind
 cohort.
+
+### Recovery and WorkBuddy comparison
+
+Run from this directory using the same local Docker image, Magpie gateway
+and installed pair of packages throughout the study. The host also needs
+carData, nlme, lattice, MASS and boot. The model IDs are explicit in
+`recovery_suite.py`. Check availability before launch. This study sends
+requests to WorkBuddy and consumes account quota.
+
+```sh
+python3 -B recovery_suite.py "$OUT" prepare --image "$IMAGE"
+python3 -B verify_recovery.py "$OUT"
+python3 -B recovery_suite.py "$OUT" verify
+python3 -B recovery_suite.py "$OUT" run >"$OUT/driver.log" 2>&1
+# Review only wave*/review-*/packet. Complete and seal all ratings first.
+for batch in $(seq 37 54); do
+  python3 -B recovery_suite.py "$OUT" grade --batch "$batch"
+done
+```
+
+Preparation registers all 18 batches, the schedule, driver, scoring rules
+and inputs together. Record the installed package and source hashes before
+starting. Keep the launch log and model identities hidden from the reader
+until all judgments have been sealed. There are 27 tasks and 18 worker
+routes. Each task is assigned two routes. Each pairing runs twice, in
+opposite arm order, with disjoint omissions for the two transfer tests.
+Worker and bare CLI share a model within each pair. Kimi K3.2 Flash reads
+the chart, recomputes and checks prose in separate contexts. GLM 5.3 Flash
+checks the caption. These are additional calls within the same allowance.
+
+The scheduler runs at most nine pairs concurrently and serializes the
+two arms within each pair. A sealed trial is never rerun. Count interrupted
+or partial starts as failures and preserve their usage ledgers. Recompute
+the score from the unchanged packet and ratings. Report latency and
+missing usage alongside delivery, and avoid cross-model rankings from
+different task sets. The two rounds share tasks and are not independent.
