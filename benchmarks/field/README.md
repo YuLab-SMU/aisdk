@@ -309,3 +309,48 @@ changed counts and invalid line boundaries. A separate `inputs/d` trial uses
 quarterly gas consumption with three models. Repeat the commands for suite
 `c` with `d` in all directory names. Keep live scores separate from any
 offline recovery of earlier checkpoints.
+
+### Independent recomputation and free prose
+
+The analysis suite uses `ggplot2`, `MASS` and R datasets. Each of three
+batches contains two previously unseen analyses. Three workers each run
+the same task twice, once in each arm. Run from this directory with the
+current development versions of aisdk and aisdk.evidence, Magpie and a
+local R image. Run only two jobs at a time across the entire experiment.
+
+```sh
+python3 -B analysis_suite.py /tmp/independent --image "$LOCAL_IMAGE"
+python3 -B analysis_suite.py /tmp/independent --batch 1
+python3 -B analysis_score.py /tmp/independent 1 mask
+# Review review-1/packet without opening key.json. Fill ratings.csv.
+python3 -B analysis_score.py /tmp/independent 1 grade
+```
+
+Repeat the three batch commands for 2 and 3. The first command creates a
+new directory and freezes cases, replacement rows, Python reference values,
+model IDs, order, limits and file hashes in the plan. Record the package
+commits used for each batch separately. The R driver receives one original
+CSV and a question. It cannot pass the held-out CSV or Python results to
+either model. The scoring script operates outside the model containers.
+
+The CLI arm is the direct provider loop in `trial.R`. It uses the same
+transport, terminal, optional plot viewer, worker settings and deadlines
+as the isolated arm. It receives no automatic preflight, review or forced
+last turn. Earlier delivery experiments gave both arms a public preflight.
+Keep those results separate. The new SDK arm counts clean-replay feedback,
+an independent R calculation, image and caption reviews, a text assessment
+and any repairs. Shared limits are 12 model requests, 3200 output tokens
+per request, 28 terminal invocations and 300 seconds. The two arms have
+the same worker in each pair. Qwen handles independent code, vision and
+prose in fresh contexts. GLM separately examines the transcribed caption.
+An independent context may share the worker's model and its mistakes.
+
+For each masked ID enter 0 or 1 for both images and the entire report.
+Check every label, unit, annotation, title and conclusion against the
+question and the separate reference rows. Check the actual ranking,
+support, gap, limitations and any additional statements. Distinguish
+percentage points from a relative percentage. Record missing work as 0.
+No fluency credit. The scorer also checks numerical values, clean replay,
+bar geometry and a shuffled subset. Compare totals on complete pairs and
+also report all attempts and missing usage. Review tokens are included
+in total tokens. Avoid counting them twice.

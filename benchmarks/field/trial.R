@@ -38,10 +38,12 @@ publish_json <- function(x, name) {
 save_usage <- function() {
   entries <- lapply(log$requests, function(q) {
     list(tokens = q$tokens, reason = q$reason, prompt = q$prompt,
-         output = q$output, returned_model = q$returned_model)
+         output = q$output, returned_model = q$returned_model, role = q$role)
   })
   publish_json(entries, "usage.json")
 }
+analysis_mode <- file.exists(file.path(path, "analysis.json"))
+if (analysis_mode) config <- jsonlite::read_json(file.path(path, "analysis.json"))
 delivery <- file.exists(file.path(path, "delivery.json"))
 if (delivery) source(file.path(dirname(path), "delivery.R"), local = TRUE)
 claims <- file.exists(file.path(path, "claims.txt"))
@@ -53,15 +55,26 @@ if (claims) {
 }
 gateway <- create_custom_provider("magpie", "http://127.0.0.1:3425/v1", supports_native_tools = TRUE)
 backend <- gateway$language_model(paste0("westlakehpc/", model_id))
-meter <- R6::R6Class("Meter", inherit = LanguageModelV1, public = list(
+if (analysis_mode) {
+  reader <- gateway$language_model(paste0("westlakehpc/", config$reviewer))
+  critic <- gateway$language_model(paste0("westlakehpc/", config$caption))
+}
+meter_class <- R6::R6Class("Meter", inherit = LanguageModelV1, public = list(
+  audit = FALSE,
+  caption = FALSE,
   format_tool_result = function(tool_call_id, tool_name, result_content) {
     backend$format_tool_result(tool_call_id, tool_name, result_content)
   },
   do_generate = function(params) {
     if (length(log$requests) >= budget || left() <= 0) stop("model budget exhausted")
     n <- length(log$requests) + 1L
-    log$requests[[n]] <- list(tokens = NA_real_, reason = "transport_error")
-    if (!is.null(log$image)) {
+    role <- if (self$audit) "review" else "worker"
+    if (analysis_mode) {
+      params$reasoning_effort <- "none"
+      params$temperature <- if (self$audit) .15 else .7
+    }
+    log$requests[[n]] <- list(tokens = NA_real_, reason = "transport_error", role = role)
+    if (!self$audit && !is.null(log$image)) {
       params$messages <- c(params$messages, list(list(role = "user", content = list(
         list(type = "text", text = "The requested plot.png"),
         list(type = "image_url", image_url = list(url = log$image))))))
@@ -74,8 +87,9 @@ meter <- R6::R6Class("Meter", inherit = LanguageModelV1, public = list(
     sizes <- lapply(observations, function(m) nchar(m$content))
     prompt_bytes <- nchar(jsonlite::toJSON(params$messages, auto_unbox = TRUE), type = "bytes")
     save_usage()
-    response <- backend$do_generate(params)
-    log$requests[[n]] <- list(tokens = response$usage$total_tokens, reason = response$finish_reason,
+    client <- if (self$caption) critic else if (self$audit) reader else backend
+    response <- client$do_generate(params)
+    log$requests[[n]] <- list(tokens = response$usage$total_tokens, role = role, reason = response$finish_reason,
                               prompt = response$usage$prompt_tokens, output = response$usage$completion_tokens,
                               returned_model = response$raw_response$model)
     save_usage()
@@ -91,7 +105,14 @@ meter <- R6::R6Class("Meter", inherit = LanguageModelV1, public = list(
       text = response$text, requested = length(response$tool_calls)))
     response
   }
-))$new(backend$provider, backend$model_id, backend$capabilities)
+))
+meter <- meter_class$new(backend$provider, backend$model_id, backend$capabilities)
+if (analysis_mode && arm == "isolated") {
+  reviewer <- meter_class$new(reader$provider, reader$model_id, reader$capabilities)
+  reviewer$audit <- TRUE
+  caption <- meter_class$new(critic$provider, critic$model_id, critic$capabilities)
+  caption$audit <- caption$caption <- TRUE
+}
 
 command <- function(command) {
   if (!is.character(command) || length(command) != 1L || is.na(command) ||
@@ -126,7 +147,7 @@ bare <- function() {
   messages <- list(list(role="system",content=rules), list(role="user",content=task))
   for (i in seq_len(budget)) {
     input <- messages
-    if (delivery) {
+    if (delivery && !analysis_mode) {
       evidence <- delivery_snapshot()
       if (is.list(evidence)) evidence <- paste(
         "The host check is still pending. Correct the following issue and recheck the work.",
@@ -164,7 +185,30 @@ isolated <- function() {
   worker <- create_agent("analyst", "Data analyst", model=meter, system_prompt=rules, tools=list(shell))
   options <- list(task = task, allowed_tools = "terminal", max_turns = budget,
                   max_tool_calls = limit, timeout = 300, max_tokens = output_limit)
-  if (delivery) {
+  if (analysis_mode) {
+    artifacts <- function() {
+      snapshot <- delivery_snapshot()
+      log$image <- NULL
+      if (is.null(snapshot) || is.list(snapshot)) return(snapshot)
+      tab <- as.data.frame(log$table)
+      names(tab) <- c("group", "n", "value")
+      list(table = tab, plot = readBin(file.path(path, "inspected.png"), "raw", 1500000L),
+           revision = paste(log$signature, collapse = " "))
+    }
+    policy <- aisdk.evidence::analysis_review(
+      function() read.csv(file.path(path, "visible.csv")), task, artifacts, reviewer,
+      aisdk.evidence::docker_reference(config$image), config$unit, caption = caption)
+    checkpoint <- policy$checkpoint
+    policy$checkpoint <- function(ask) {
+      value <- checkpoint(ask)
+      if (!is.null(ask) && is.list(value)) {
+        log$corrections <- c(log$corrections, list(list(turn = length(log$requests), issue = value$feedback)))
+      }
+      value
+    }
+    options$review <- policy
+    options$recover <- TRUE
+  } else if (delivery) {
     options$checkpoint <- delivery_snapshot
     options$verify <- delivery_verify
     options$repair_hint <- "Within 80 words, report every leading group, its n, the value to two decimals with units and a limitation."
@@ -197,6 +241,7 @@ answer$seconds <- 300-left()
 answer$limits <- list(turns=budget, max_tokens=output_limit, tool_calls=limit, seconds=300L)
 answer$views <- log$views
 if (delivery) answer$checks <- log$checks
+if (analysis_mode) answer$corrections <- log$corrections
 answer$requests <- log$requests
 publish_json(answer, "trace.json")
 cat(arm, model_id, answer$status, length(log$requests), length(log$actions), log$views,

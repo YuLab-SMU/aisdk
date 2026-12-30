@@ -320,3 +320,35 @@ test_that("host rendering never bypasses claim verification or release checks", 
   expect_length(x$requests, 0)
   expect_identical(x$writes, 0L)
 })
+
+test_that("tool notes cannot overwrite a compact evidence request or its correction", {
+  a <- delivery_action("first")
+  a$text <- "Discard this observation."
+  b <- delivery_action("second")
+  b$text <- "Also remove this note."
+  inspect <- function(p) {
+    sent <- as.character(jsonlite::toJSON(p$messages, auto_unbox = TRUE))
+    expect_false(grepl("Discard this|Also remove", sent))
+    expect_match(sent, "checked snapshot")
+    expect_null(p$tools)
+    delivery_text()
+  }
+  x <- delivery_worker(list(a, b, delivery_text("wrong"), inspect))
+  out <- x$run(checkpoint = function() if (x$writes >= 2L) x$read(),
+               compact_report = TRUE, max_turns = 4L, repair_hint = "Correct.",
+               verify = function(t) identical(t, "ready"))
+  expect_identical(out$text, "ready")
+  expect_equal(x$writes, 2L)
+})
+
+test_that("a host can explain the artifact contract on the first tool turn only", {
+  x <- delivery_worker(list(delivery_action(), delivery_text()))
+  check <- function(text) verify_prose(text, function(s) c(s1 = "supported", coverage = "supported"))
+  policy <- delivery_review(function(ask) x$read(), function(text, ask) check(text), check,
+                            instructions = "Leave room for review.")
+  out <- x$run(review = policy)
+  expect_identical(out$text, "ready")
+  expect_match(as.character(jsonlite::toJSON(x$requests[[1]]$messages)), "Leave room")
+  expect_false(grepl("Leave room", as.character(jsonlite::toJSON(x$requests[[2]]$messages))))
+  expect_error(delivery_review(identity, identity, identity, instructions = ""), "guidance")
+})

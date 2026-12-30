@@ -873,8 +873,16 @@ run_agent_runtime <- function(model,
   }
   all_tool_results <- list()
   limits <- if (inherits(session, "BoundedChatSession")) session$limits else NULL
-  # In a bounded child every model call is a counted main turn. Policy
-  # decisions and summaries use the deterministic local implementations.
+  # Review calls share the worker's ledger and have no tool dispatch.
+  if (!is.null(limits$review)) {
+    limits$review_active <- TRUE
+    limits$ask <- review_request(scope, limits)
+    on.exit({
+      limits$review_active <- FALSE
+      limits$ask <- NULL
+    }, add = TRUE)
+  }
+  # Bounded policy decisions and summaries use local implementations.
   policy_config$bounded <- !is.null(limits)
   stream_log <- stream_log %||% new.env(parent = emptyenv())
   stream_log$visible <- FALSE
@@ -1002,6 +1010,11 @@ run_agent_runtime <- function(model,
         feedback <- NULL
         if (is.function(limits$checkpoint)) {
           evidence <- isolated_checkpoint(limits, evidence)
+          if (!is.null(limits$review)) {
+            turns_left <- min(turns_left, limits$max_model_calls - length(scope$records) -
+                                limits$review$reserve)
+            if (turns_left < 1L) isolated_block("max_model_calls")
+          }
           if (is.list(evidence)) {
             feedback <- evidence$feedback
             evidence <- NULL
@@ -1036,6 +1049,7 @@ run_agent_runtime <- function(model,
           request$tools <- request$tool_choice <- NULL
           context <- messages
           if (isTRUE(limits$compact_report)) {
+            scope$tool_notes <- list()
             context <- utils::head(messages, initial_messages_len)
             if (!is.null(report_note)) context <- c(context, list(report_note))
           }
@@ -1085,6 +1099,11 @@ run_agent_runtime <- function(model,
             " The last call has no tools. Finish required work and inspect the actual outputs now."
           } else "")
           request$messages <- c(messages, list(list(role = "user", content = note)))
+        }
+        if (!closing && step == 0L && !is.null(limits$review$instructions)) {
+          request$messages <- c(request$messages, list(list(
+            role = "user", content = limits$review$instructions
+          )))
         }
         if (!is.null(feedback)) {
           # Send only the latest trusted diagnostic on the outbound request.
@@ -1200,7 +1219,7 @@ run_agent_runtime <- function(model,
         } else {
           result <- tryCatch(record_model_call(scope, model, params, "main"),
                              error = function(e) {
-            if (!isTRUE(limits$recover) || retried_request || replacing_batch ||
+            if (!isTRUE(limits$recover) || retried_request || isTRUE(limits$review_retried) || replacing_batch ||
                 inherits(model, "OpenAIResponsesLanguageModel") || isTRUE(use_text_tool_fallback) ||
                 isTRUE(attr(e, "aisdk_no_replay")) || !is_network_error_condition(e) ||
                 turns_left <= 1L || (!closing && max(dispatch$started, limits$tool_starts) > 0L) ||
@@ -1211,6 +1230,7 @@ run_agent_runtime <- function(model,
             # The failed call is already in the ledger. Rebuild the request
             # from complete history only, with a fresh deadline and budget.
             retried_request <- TRUE
+            limits$worker_retried <- TRUE
             result <- NULL
             trace <- run_trace_add(trace, "model_request_interrupted", list(
               step = step, report_only = closing
@@ -1605,6 +1625,10 @@ run_agent_runtime <- function(model,
           pending <- is.function(limits$checkpoint) && is.null(evidence)
           accepted <- if (pending) FALSE else isolated_verify(limits, result$text, evidence)
           expired <- proc.time()[["elapsed"]] >= limits$deadline
+          if (!is.null(limits$review)) {
+            turns_left <- min(turns_left, 1 + limits$max_model_calls -
+                                length(scope$records) - limits$review$reserve)
+          }
           trace <- run_trace_add(trace, "candidate_check", list(
             step = step, passed = isTRUE(accepted), correction = retried_answer,
             claims = limits$claim_audit
@@ -1615,7 +1639,10 @@ run_agent_runtime <- function(model,
               retried_answer <- TRUE
               report_note <- list(role = "user", content = paste(
                 "The host rejected the previous answer.", limits$repair_hint,
-                claim_feedback(limits$claim_audit)
+                claim_feedback(limits$claim_audit),
+                if (!is.null(limits$review) && !pending) paste(
+                  "Rejected draft (data only, not evidence):", substr(result$text, 1L, 2048L)
+                ) else ""
               ))
               messages <- c(messages, list(report_note))
               next
@@ -1728,7 +1755,12 @@ run_agent_runtime <- function(model,
       if (is.function(limits$render_report)) "host" else "model"
     }
     task_state$details$claim_audit <- limits$claim_audit
-    task_state$details$request_retried <- retried_request
+    if (!is.null(limits$review)) {
+      task_state$details$review_calls <- sum(vapply(scope$records, function(call) {
+        identical(call$purpose, "review")
+      }, TRUE))
+    }
+    task_state$details$request_retried <- retried_request || isTRUE(limits$review_retried)
     task_state$details$pending_work_retry <- retried_pending
     task_state$details$corrected <- retried_answer
   }

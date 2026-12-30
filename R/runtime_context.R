@@ -277,6 +277,9 @@ prepare_model_request <- function(scope, model, params, purpose, initial_len) {
   notes <- if (purpose == "main") scope$tool_notes
   for (key in names(notes)) {
     i <- as.integer(key)
+    # Notes belong to the original assistant tool turns. A compact report
+    # or a replacement request can have a different shape at the same index.
+    if (i > length(messages) || !identical(messages[[i]]$role, "assistant")) next
     messages[[i]]$content <- notes[[key]]
   }
   raw_before <- fixed + estimate_prompt_tokens(messages)

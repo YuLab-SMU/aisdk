@@ -149,7 +149,8 @@ OS sandbox. Check \code{result$task_state$status} before using the text.
   checkpoint = NULL,
   recover = FALSE,
   compact_report = FALSE,
-  render_report = NULL
+  render_report = NULL,
+  review = NULL
 )}\if{html}{\out{</div>}}
 }
 
@@ -214,7 +215,8 @@ secrets. Missing, invalid or changed evidence blocks publication.}
 
 \item{\code{recover}}{If TRUE, allow one extra attempt at a failed stateless
 model request within the original limits. Only before a tool starts
-or once tools are disabled for reporting. No stream, tool action,
+or once tools are disabled for reporting. A truncated tool-free
+review can also use this shared retry. No stream, tool action,
 refusal or stateful request is replayed.}
 
 \item{\code{compact_report}}{When TRUE, send just the initial instructions,
@@ -230,6 +232,10 @@ before publication. Both callbacks must be read-only. A missing or
 changed snapshot, invalid report or failed check blocks release.
 Incompatible with \code{repair_hint} and \code{compact_report = TRUE}. Leaves
 a model turn unused when the checkpoint is already available.}
+
+\item{\code{review}}{Optional \code{\link[=delivery_review]{delivery_review()}} policy. Replaces checkpoint,
+verify, repair_hint and render_report. Uses compact evidence for
+reporting. Includes all review requests in the existing budget.}
 }
 \if{html}{\out{</div>}}
 }

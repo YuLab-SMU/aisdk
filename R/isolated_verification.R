@@ -6,7 +6,13 @@ isolated_block <- function(reason) {
 }
 
 isolated_checkpoint <- function(limits, prior) {
-  value <- tryCatch(limits$checkpoint(), error = function(e) isolated_block("checkpoint_error"))
+  value <- tryCatch({
+    if (is.null(limits$review)) limits$checkpoint() else
+      limits$checkpoint(if (is.null(prior)) limits$ask else NULL)
+  }, error = function(e) {
+    if (inherits(e, "aisdk_child_limit")) stop(e)
+    isolated_block("checkpoint_error")
+  })
   if (proc.time()[["elapsed"]] >= limits$deadline) isolated_block("timeout")
   if (is.list(value) && !is.object(value) && identical(names(value), "feedback")) {
     note <- value[[1L]]
@@ -25,9 +31,27 @@ isolated_checkpoint <- function(limits, prior) {
 
 isolated_verify <- function(limits, text, evidence) {
   if (proc.time()[["elapsed"]] >= limits$deadline) return(NULL)
-  verdict <- tryCatch(limits$verify(text), error = function(e) NULL)
-  if (!is.null(evidence)) isolated_checkpoint(limits, evidence)
   limits$claim_audit <- NULL
+  verdict <- tryCatch({
+    if (is.null(limits$review)) {
+      limits$verify(text)
+    } else if (isTRUE(limits$review_active)) {
+      limits$verify(text, limits$ask)
+    } else {
+      limits$review$confirm(text)
+    }
+  }, error = function(e) {
+    if (inherits(e, "aisdk_child_limit")) stop(e)
+    NULL
+  })
+  if (!is.null(evidence)) isolated_checkpoint(limits, evidence)
+  if (!is.null(limits$review)) {
+    if (!review_valid(verdict)) return(NULL)
+    if (isTRUE(verdict) && isTRUE(limits$review_active)) {
+      confirmed <- tryCatch(limits$review$confirm(text), error = function(e) NULL)
+      if (!identical(verdict, confirmed)) return(NULL)
+    }
+  }
   if (inherits(verdict, "aisdk_claim_verdict")) {
     limits$claim_audit <- attr(verdict, "claim_audit", exact = TRUE)
     if (is.function(limits$render_report)) {

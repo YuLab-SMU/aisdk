@@ -214,9 +214,13 @@ Agent <- R6::R6Class(
     #'   changed snapshot, invalid report or failed check blocks release.
     #'   Incompatible with `repair_hint` and `compact_report = TRUE`. Leaves
     #'   a model turn unused when the checkpoint is already available.
+    #' @param review Optional [delivery_review()] policy. Replaces checkpoint,
+    #'   verify, repair_hint and render_report. Uses compact evidence for
+    #'   reporting. Includes all review requests in the existing budget.
     #' @param recover If TRUE, allow one extra attempt at a failed stateless
     #'   model request within the original limits. Only before a tool starts
-    #'   or once tools are disabled for reporting. No stream, tool action,
+    #'   or once tools are disabled for reporting. A truncated tool-free
+    #'   review can also use this shared retry. No stream, tool action,
     #'   refusal or stateful request is replayed.
     #' @details A truncated native tool batch never starts. When possible,
     #'   the worker gets one opportunity to issue a smaller request from
@@ -236,7 +240,7 @@ Agent <- R6::R6Class(
                             hooks = NULL, direct_tool = NULL, reserve_final_turn = NULL,
                             verify = NULL, repair_hint = NULL, checkpoint = NULL,
                             recover = FALSE, compact_report = FALSE,
-                            render_report = NULL) {
+                            render_report = NULL, review = NULL) {
       if (!is.character(task) || length(task) != 1L || is.na(task) || !nzchar(trimws(task))) {
         rlang::abort("Delegation requires a non-empty task.")
       }
@@ -267,6 +271,17 @@ Agent <- R6::R6Class(
       }
       if (!isTRUE(reserve_final_turn) && !isFALSE(reserve_final_turn)) {
         rlang::abort("reserve_final_turn must be TRUE or FALSE.")
+      }
+      if (!is.null(review)) {
+        if (!inherits(review, "aisdk_delivery_review") || !is.null(checkpoint) ||
+            !is.null(verify) || !is.null(render_report) || !is.null(repair_hint) ||
+            !is.null(direct_tool)) {
+          rlang::abort("Use a delivery_review without competing delivery policies.")
+        }
+        checkpoint <- review$checkpoint
+        verify <- review$verify
+        compact_report <- TRUE
+        repair_hint <- "Revise the report from the checked evidence. Omit unsupported claims."
       }
       if ((!isTRUE(compact_report) && !isFALSE(compact_report)) ||
           (isTRUE(compact_report) && is.null(checkpoint))) {
@@ -303,6 +318,7 @@ Agent <- R6::R6Class(
       }
       limits <- list(max_turns = max_turns, max_model_calls = max_turns,
                      strict_tools = TRUE, direct_tool = direct_tool,
+                     review = review, review_cap = max_tokens,
                      reserve_final_turn = reserve_final_turn, automatic = automatic,
                      checkpoint = checkpoint, recover = recover, compact_report = compact_report,
                      verify = verify, repair_hint = repair_hint, render_report = render_report,

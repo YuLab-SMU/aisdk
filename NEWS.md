@@ -1,5 +1,11 @@
 # aisdk (development version)
 
+* `delivery_review()` lets an isolated worker fix artifacts before closing
+  its tools and revising a report. Independent requests share the existing
+  deadline, model limit and usage ledger. `verify_prose()` requires a verdict
+  for every span and a separate coverage assessment.
+* Compact reports no longer reuse positional tool observations after
+  replacing the conversation. These could overwrite evidence or stop a run.
 * HTTP retries, backoff and failover routes share the total timeout. API
   replies are parsed as JSON text without interpreting paths or URLs.
 * Valid tool JSON now preserves quoted code, including R row subscripts.
