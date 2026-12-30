@@ -85,16 +85,26 @@ def reported_numbers(text, ref):
             any(abs(a - peak) < .00501 for a in nums))
 
 
+def trial_usage(folder, trace):
+    # A ledger proves that requests started. It cannot prove completion.
+    ledger = folder / "usage.json"
+    if "requests" in trace:
+        requests = trace["requests"]
+    else:
+        requests = json.loads(ledger.read_text()) if ledger.is_file() else []
+    missing = sum(q.get("tokens") is None for q in requests)
+    return dict(calls=len(requests), missing_usage=missing,
+                usage_complete=bool(trace and requests and not missing),
+                interrupted=sum(q.get("reason") == "transport_error" for q in requests),
+                tokens=sum(q.get("tokens") or 0 for q in requests))
+
+
 def score(folder, root):
     task, model, arm = folder.name.split("-")
     t = json.loads((folder / "trace.json").read_text()) if (folder / "trace.json").is_file() else {}
-    requests = t.get("requests", [])
     row = dict(task=task, model=model, arm=arm, status=t.get("status", "runner_error"),
-               reason=t.get("decision", {}).get("reason", t.get("status", "runner_error")),
-               calls=len(requests), seconds=t.get("seconds"), views=t.get("views", 0),
-               missing_usage=sum(q.get("tokens") is None for q in requests),
-               interrupted=sum(q.get("reason") == "transport_error" for q in requests),
-               tokens=sum(q.get("tokens") or 0 for q in requests))
+               reason=(t.get("decision") or {}).get("reason", t.get("status", "runner_error")),
+               seconds=t.get("seconds"), views=t.get("views", 0), **trial_usage(folder, t))
     ref = reference(root / (task + ".csv"))
     row["numbers"] = reported_numbers(t.get("text", ""), ref)
     for stage in ["original", "clean", "hold"]:
@@ -124,6 +134,15 @@ def controls(root):
     from tempfile import TemporaryDirectory
     from PIL import ImageDraw
     with TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        assert not trial_usage(folder, {})["usage_complete"]
+        calls = [dict(tokens=31), dict(reason="transport_error", tokens=None)]
+        (folder / "usage.json").write_text(json.dumps(calls))
+        assert trial_usage(folder, {}) == dict(calls=2, missing_usage=1, interrupted=1,
+                                              tokens=31, usage_complete=False)
+        # A complete trace supersedes the ledger, never double count it.
+        complete = trial_usage(folder, dict(requests=[dict(tokens=31), dict(tokens=8)]))
+        assert complete["usage_complete"] and complete["tokens"] == 39
         for name in sorted(x.stem for x in root.glob("*.csv")):
             orig, held = [reference(folder / (name + ".csv")) for folder in (root, root / "hold")]
             assert orig != held

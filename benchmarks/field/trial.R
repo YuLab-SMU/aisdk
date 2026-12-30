@@ -26,6 +26,22 @@ log$actions <- list()
 log$requests <- list()
 log$image <- NULL
 log$views <- 0L
+
+# A killed driver cannot run an exit handler. Replace a small cumulative
+# ledger before and after each request. Keep prompts, text and tools out.
+publish_json <- function(x, name) {
+  tmp <- tempfile(tmpdir = path)
+  on.exit(unlink(tmp))
+  jsonlite::write_json(x, tmp, auto_unbox = TRUE, pretty = TRUE, na = "null", null = "null")
+  if (!file.rename(tmp, file.path(path, name))) stop("Cannot persist trial record")
+}
+save_usage <- function() {
+  entries <- lapply(log$requests, function(q) {
+    list(tokens = q$tokens, reason = q$reason, prompt = q$prompt,
+         output = q$output, returned_model = q$returned_model)
+  })
+  publish_json(entries, "usage.json")
+}
 delivery <- file.exists(file.path(path, "delivery.json"))
 if (delivery) source(file.path(dirname(path), "delivery.R"), local = TRUE)
 claims <- file.exists(file.path(path, "claims.txt"))
@@ -57,17 +73,22 @@ meter <- R6::R6Class("Meter", inherit = LanguageModelV1, public = list(
     observations <- Filter(function(m) identical(m$role, "tool"), params$messages)
     sizes <- lapply(observations, function(m) nchar(m$content))
     prompt_bytes <- nchar(jsonlite::toJSON(params$messages, auto_unbox = TRUE), type = "bytes")
+    save_usage()
     response <- backend$do_generate(params)
+    log$requests[[n]] <- list(tokens = response$usage$total_tokens, reason = response$finish_reason,
+                              prompt = response$usage$prompt_tokens, output = response$usage$completion_tokens,
+                              returned_model = response$raw_response$model)
+    save_usage()
     # The raw arm decodes wire arguments itself. Retain original JSON for
     # an offline transport audit against both the old and the new parser.
     original <- response$raw_response$choices[[1L]]$message$tool_calls
     args <- lapply(original, function(x) x[["function"]]$arguments)
-    log$requests[[n]] <- list(tokens = response$usage$total_tokens, reason = response$finish_reason,
-                              prompt = response$usage$prompt_tokens, output = response$usage$completion_tokens,
-                              prompt_bytes = prompt_bytes, reasoning = response$usage$reasoning_tokens,
-                              payloads = args, tool_chars = sizes, tools_enabled = length(params$tools) > 0L,
-                              returned_model = response$raw_response$model,
-                              text = response$text, requested = length(response$tool_calls))
+    reasoning <- response$usage$reasoning_tokens
+    if (is.null(reasoning)) reasoning <- response$usage$completion_tokens_details$reasoning_tokens
+    log$requests[[n]] <- c(log$requests[[n]], list(
+      prompt_bytes = prompt_bytes, reasoning = reasoning,
+      payloads = args, tool_chars = sizes, tools_enabled = length(params$tools) > 0L,
+      text = response$text, requested = length(response$tool_calls)))
     response
   }
 ))$new(backend$provider, backend$model_id, backend$capabilities)
@@ -95,7 +116,7 @@ command <- function(command) {
     } else output <- "No readable plot.png under 1.5 MB."
   }
   log$actions[[index]] <- list(command = command, status = res$status, output = output)
-  jsonlite::write_json(log$actions, file.path(path, "commands.json"), auto_unbox = TRUE)
+  publish_json(log$actions, "commands.json")
   if (res$status != 0) stop("Shell exited ", res$status, " ", substr(output,1,2000))
   if (nzchar(output)) output else "exit 0"
 }
@@ -177,6 +198,6 @@ answer$limits <- list(turns=budget, max_tokens=output_limit, tool_calls=limit, s
 answer$views <- log$views
 if (delivery) answer$checks <- log$checks
 answer$requests <- log$requests
-jsonlite::write_json(answer, file.path(path,"trace.json"), auto_unbox=TRUE, pretty=TRUE, na="null")
+publish_json(answer, "trace.json")
 cat(arm, model_id, answer$status, length(log$requests), length(log$actions), log$views,
     round(answer$seconds,2), substr(answer$error,1,200),"\n")

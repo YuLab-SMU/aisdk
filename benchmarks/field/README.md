@@ -287,3 +287,16 @@ of the submitted calculation. The independent scorer recomputes the target
 from raw observations after the run. The isolated worker receives no automatic
 model inspection of the final plot in this mode. Keep the same visual review
 and count all failures. Do not attribute host-rendered text to the model.
+
+### Interrupted metering
+
+The driver replaces `usage.json` before and after each model request. If the
+outer watchdog kills it, the scorer keeps known usage and marks an unfinished
+request as unknown. The ledger contains only metering and model metadata.
+A complete `trace.json` takes precedence. A missing trace always fails
+delivery and excludes the run from fully metered pairs, including historical
+runs with neither file. Use `usage_complete` for pairing. A zero known sum
+cannot establish that a terminated run used zero tokens.
+
+Run `python3 -B verify_meter.py` for a local fault test. It stops a disposable
+R process during its second simulated request and checks the surviving ledger.
