@@ -122,3 +122,11 @@ test_that("correction identifies rejected spans even beyond the draft prefix", {
   expect_match(note, "Delete")
   expect_lt(nchar(note), 1024L)
 })
+
+test_that("coverage feedback asks for the omitted content without inventing any", {
+  verdict <- verify_prose("A.", function(s) c(s1 = "supported", coverage = "missing"))
+  note <- review_correction("A.", attr(verdict, "claim_audit"))
+  expect_match(note, "requested element is missing")
+  expect_match(note, "add the omitted part")
+  expect_match(note, "A.", fixed = TRUE)
+})

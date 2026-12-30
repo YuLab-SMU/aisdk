@@ -193,11 +193,12 @@ isolated <- function() {
       tab <- as.data.frame(log$table)
       names(tab) <- c("group", "n", "value")
       list(table = tab, plot = readBin(file.path(path, "inspected.png"), "raw", 1500000L),
+           script = readBin(file.path(path, "inspected.R.txt"), "raw", 65537L),
            revision = paste(log$signature, collapse = " "))
     }
     policy <- aisdk.evidence::analysis_review(
       function() read.csv(file.path(path, "visible.csv")), task, artifacts, reviewer,
-      aisdk.evidence::docker_reference(config$image), config$unit, caption = caption)
+      aisdk.evidence::docker_reference(config$image), config$unit, caption = caption, probe = TRUE)
     checkpoint <- policy$checkpoint
     policy$checkpoint <- function(ask) {
       value <- checkpoint(ask)

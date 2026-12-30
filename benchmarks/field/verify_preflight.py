@@ -42,6 +42,7 @@ def check():
             result = preflight(folder, "fake", signature)
             assert result["table"] == [[1, 1, 2], [2, 1, -4]]
             assert sha(folder/"inspected.png") == signature[-1]
+            assert sha(folder/"inspected.R.txt") == signature[0]
             assert preflight(folder, "fake", signature[::-1]) is None
             with patch("delivery_gate.numeric_rows", side_effect=[result["table"], []]):
                 assert preflight(folder, "fake", signature) is None

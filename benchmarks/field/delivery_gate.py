@@ -133,6 +133,7 @@ def preflight(folder, cid, signature):
         # recomputed values. Comparing pixels to a wrong table here can cause
         # a loop of cosmetic repairs before the calculation ever gets checked.
         if (folder / "analysis.json").is_file():
+            (folder / "inspected.R.txt").write_bytes((root / "analysis.R").read_bytes())
             return dict(table=table)
         feedback = plot_feedback(root / "plot.png", table)
         return dict(feedback=feedback, preview=True) if feedback else dict(table=table)
