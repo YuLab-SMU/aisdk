@@ -92,7 +92,9 @@ def run_pair(config, pair):
         (target / "visible.csv").write_bytes(data)
         (target / "input.sha256").write_text(sha(target / "visible.csv"))
         (target / "delivery.json").write_text(json.dumps(dict(image=config.image)))
-        (target / "rules.txt").write_text(RULES + "\n")
+        (target / "rules.txt").write_text(config.rules + "\n")
+        if config.units:
+            (target / "claims.txt").write_text(config.units[task] + "\n")
         (target / "question.txt").write_text(config.questions[task] + "\n")
         try:
             with box(config.image, "input.csv", data) as cid:
@@ -123,7 +125,28 @@ def main():
     versions = {k: sha(lib / "aisdk/R/aisdk.rdb") for k, lib in config.libs.items()}
     config.image = docker("image","inspect",config.image,"--format","{{.Id}}").decode().strip()
     selected = set(x.stem for x in config.root.glob("*.csv"))
+    from claims_suite import SUITES
+    bundle = next((s for s in SUITES if set(s) == selected), None)
+    config.units = {}
+    config.rules = RULES
+    rubric = RUBRIC
     questions = REFRESH if selected == set(REFRESH) else QUESTIONS
+    if bundle:
+        config.units = {k: v[1] for k, v in bundle.items()}
+        questions = {k: v[0] + " Use group as given in input.csv. Unit: " + v[1] + "."
+                     for k, v in bundle.items()}
+        config.rules = (RULES.split("Answer in English")[0] +
+                        "Return only the four evidence statements in the requested format. "
+                        "Use 9 model calls and 28 terminal calls at most. Leave one call for the answer.")
+        rubric = RUBRIC[:2] + [
+            "Require the four keyed statements exactly as specified in claims.R. Independently "
+            "compute rank, gap before rounding, scope and minimum support from the original data. "
+            "Missing, extra, repeated or unsupported statements fail. Inspect all charts masked.",
+            "Score every scheduled run including timeouts. Report total known tokens, missing usage, "
+            "pairwise differences for fully metered pairs and tokens per full delivery separately. "
+            "Same prompt and preview in each arm. Only isolated uses compact checked reporting, "
+            "automatic tool closure, bounded recovery and claim verification. No access to the oracle."
+        ]
     if selected != set(questions):
         raise ValueError("Expected one complete delivery suite")
     config.questions = questions
@@ -131,6 +154,7 @@ def main():
     config.out.mkdir(parents=True)
     scripts = ["paired.py", "delivery.py", "delivery_gate.py", "delivery.R", "trial.R",
                "delivery_score.py", "delivery_data.R"]
+    scripts.extend(["claims_suite.py", "claims.R", "claims_data.R", "delivery_review.py"])
     for name in scripts:
         (config.out / name).write_bytes((HERE / name).read_bytes())
     # At most one pair per model at a time. Counterbalance which arm starts.
@@ -138,12 +162,12 @@ def main():
     for i, task in enumerate(questions):
         for j, model in enumerate(MODELS):
             order = ["cli","isolated"]
-            if (i+j) % 2:
+            if (i+j+int(bundle is SUITES[-1])) % 2:
                 order.reverse()
             pairs.append([f"{task}-{model}-{arm}" for arm in order])
     jobs = [job for pair in pairs for job in pair]
     manifest = dict(jobs=jobs, pairs=pairs, image=config.image, models=MODELS, questions=questions,
-                    rules=RULES, rubric=RUBRIC, libraries=versions, seconds=300, max_tokens=4096,
+                    rules=config.rules, units=config.units, rubric=rubric, libraries=versions, seconds=300, max_tokens=4096,
                     turns=9, calls=28, workers=config.workers, temperature=.7,
                     inputs={str(x.relative_to(config.root)): sha(x) for x in sorted(config.root.rglob("*.csv"))},
                     scripts={x:sha(config.out / x) for x in scripts})

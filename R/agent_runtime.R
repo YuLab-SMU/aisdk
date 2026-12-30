@@ -917,6 +917,7 @@ run_agent_runtime <- function(model,
   closing <- retried_request <- FALSE
   evidence <- NULL
   feedback_count <- 0L
+  report_note <- NULL
   summarize <- TRUE
   failure <- tryCatch(
     {
@@ -1012,7 +1013,12 @@ run_agent_runtime <- function(model,
         if (!is.null(evidence)) {
           closing <- TRUE
           request$tools <- request$tool_choice <- NULL
-          request$messages <- c(messages, list(list(role = "user", content = paste(
+          context <- messages
+          if (isTRUE(limits$compact_report)) {
+            context <- utils::head(messages, initial_messages_len)
+            if (!is.null(report_note)) context <- c(context, list(report_note))
+          }
+          request$messages <- c(context, list(list(role = "user", content = paste(
             "Work is closed. No tools are available. Give the requested conclusion now.",
             "Check units, scope and ties. Include only requested facts supported by the evidence.",
             "Distinguish limitations from observed outcomes. Do not infer unreported events.",
@@ -1222,17 +1228,24 @@ run_agent_runtime <- function(model,
           break
         }
         provider_status <- provider_terminal_status(result$finish_reason)
-        # A ready checkpoint can also support a shorter report after empty
-        # output exhaustion. The checked evidence remains the only authority.
+        # Never feed a truncated candidate back as evidence. Retry once
+        # from the stable snapshot only, without replaying any tools.
         if (!is.null(evidence) && !report_only && turns_left > 1L &&
-            tolower(result$finish_reason %||% "") %in% c("length", "max_tokens", "max_output_tokens", "stop") &&
-            !nzchar(trimws(result$text %||% "")) && !agent_runtime_has_tool_calls(result)) {
-          report_only <- TRUE
-          provider_status <- NULL
-          messages <- c(messages, list(list(role = "user", content =
-            "No visible report arrived. Give only the essential answer in a few sentences.")))
-          trace <- run_trace_add(trace, "empty_report", list(step = step))
-          next
+            !isTRUE(stream) && !isTRUE(use_text_tool_fallback) &&
+            is.null(responses_cursor_size(model)) && !agent_runtime_has_tool_calls(result)) {
+          reason <- tolower(result$finish_reason %||% "")
+          empty <- !nzchar(trimws(result$text %||% ""))
+          if ((empty && reason == "stop") ||
+              reason %in% c("length", "max_tokens", "max_output_tokens")) {
+            report_only <- TRUE
+            provider_status <- NULL
+            report_note <- list(role = "user", content =
+              "The report was incomplete. Give the entire requested answer concisely.")
+            messages <- c(messages, list(report_note))
+            trace <- run_trace_add(trace, if (empty) "empty_report" else "truncated_report",
+                                   list(step = step))
+            next
+          }
         }
         if (!is.null(provider_status)) {
           # Never dispatch or echo a prefix, even when it contains a
@@ -1548,15 +1561,18 @@ run_agent_runtime <- function(model,
           accepted <- if (pending) FALSE else isolated_verify(limits, result$text, evidence)
           expired <- proc.time()[["elapsed"]] >= limits$deadline
           trace <- run_trace_add(trace, "candidate_check", list(
-            step = step, passed = isTRUE(accepted), correction = retried_answer
+            step = step, passed = isTRUE(accepted), correction = retried_answer,
+            claims = limits$claim_audit
           ))
           if (expired || !isTRUE(accepted)) {
             if (!expired && identical(accepted, FALSE) && !retried_answer &&
                 !is.null(limits$repair_hint) && turns_left > 1L) {
               retried_answer <- TRUE
-              messages <- c(messages, list(list(role = "user", content = paste(
-                "The host rejected the previous answer.", limits$repair_hint
-              ))))
+              report_note <- list(role = "user", content = paste(
+                "The host rejected the previous answer.", limits$repair_hint,
+                claim_feedback(limits$claim_audit)
+              ))
+              messages <- c(messages, list(report_note))
               next
             }
             reason <- if (expired) "timeout" else if (pending) {
@@ -1662,6 +1678,8 @@ run_agent_runtime <- function(model,
     task_state$details$report_only <- isTRUE(closing)
     task_state$details$checkpoint_used <- !is.null(evidence)
     task_state$details$checkpoint_feedback <- feedback_count
+    task_state$details$compact_report <- !is.null(evidence) && isTRUE(limits$compact_report)
+    task_state$details$claim_audit <- limits$claim_audit
     task_state$details$request_retried <- retried_request
     task_state$details$corrected <- retried_answer
   }
@@ -1670,6 +1688,10 @@ run_agent_runtime <- function(model,
   if (!is.null(truncation_cause)) {
     task_state$details$truncation_cause <- truncation_cause
   }
+
+  # A stopped provider may have returned a plausible partial report.
+  # Keep its usage and failure metadata, never publish it as verified text.
+  if (blocked && is.function(limits$verify)) result$text <- ""
 
   result$steps <- step
   result$all_tool_calls <- all_tool_calls

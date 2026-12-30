@@ -27,5 +27,10 @@ isolated_verify <- function(limits, text, evidence) {
   if (proc.time()[["elapsed"]] >= limits$deadline) return(NULL)
   verdict <- tryCatch(limits$verify(text), error = function(e) NULL)
   if (!is.null(evidence)) isolated_checkpoint(limits, evidence)
+  limits$claim_audit <- NULL
+  if (inherits(verdict, "aisdk_claim_verdict")) {
+    limits$claim_audit <- attr(verdict, "claim_audit", exact = TRUE)
+    return(isTRUE(verdict))
+  }
   verdict
 }

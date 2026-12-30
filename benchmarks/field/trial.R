@@ -28,6 +28,13 @@ log$image <- NULL
 log$views <- 0L
 delivery <- file.exists(file.path(path, "delivery.json"))
 if (delivery) source(file.path(dirname(path), "delivery.R"), local = TRUE)
+claims <- file.exists(file.path(path, "claims.txt"))
+if (claims) {
+  source(file.path(dirname(path), "claims.R"), local = TRUE)
+  unit <- readLines(file.path(path, "claims.txt"))
+  observed <- sort(unique(read.csv(file.path(path, "visible.csv"))$group))
+  task <- paste(task, claim_format(unit), sep = "\n")
+}
 gateway <- create_custom_provider("magpie", "http://127.0.0.1:3425/v1", supports_native_tools = TRUE)
 backend <- gateway$language_model(paste0("westlakehpc/", model_id))
 meter <- R6::R6Class("Meter", inherit = LanguageModelV1, public = list(
@@ -49,12 +56,15 @@ meter <- R6::R6Class("Meter", inherit = LanguageModelV1, public = list(
     # Capture the actual evidence arriving at the provider boundary.
     observations <- Filter(function(m) identical(m$role, "tool"), params$messages)
     sizes <- lapply(observations, function(m) nchar(m$content))
+    prompt_bytes <- nchar(jsonlite::toJSON(params$messages, auto_unbox = TRUE), type = "bytes")
     response <- backend$do_generate(params)
     # The raw arm decodes wire arguments itself. Retain original JSON for
     # an offline transport audit against both the old and the new parser.
     original <- response$raw_response$choices[[1L]]$message$tool_calls
     args <- lapply(original, function(x) x[["function"]]$arguments)
     log$requests[[n]] <- list(tokens = response$usage$total_tokens, reason = response$finish_reason,
+                              prompt = response$usage$prompt_tokens, output = response$usage$completion_tokens,
+                              prompt_bytes = prompt_bytes, reasoning = response$usage$reasoning_tokens,
                               payloads = args, tool_chars = sizes, tools_enabled = length(params$tools) > 0L,
                               returned_model = response$raw_response$model,
                               text = response$text, requested = length(response$tool_calls))
@@ -137,6 +147,13 @@ isolated <- function() {
     options$checkpoint <- delivery_snapshot
     options$verify <- delivery_verify
     options$repair_hint <- "Within 80 words, report every leading group, its n, the value to two decimals with units and a limitation."
+    if (claims) {
+      options$compact_report <- TRUE
+      options$verify <- function(text) {
+        verify_claims(text, claim_checks(log$table, observed, unit))
+      }
+      options$repair_hint <- "Use the four line formats. Recompute from the full precision table."
+    }
     options$recover <- TRUE
   } else {
     options$reserve_final_turn <- arm == "reserved"

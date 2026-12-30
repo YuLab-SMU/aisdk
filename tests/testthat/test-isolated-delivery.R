@@ -205,3 +205,61 @@ test_that("pending diagnostics guide work without approving it or reopening clos
   expect_identical(r$text, "")
   expect_length(a$requests, 1L)
 })
+
+test_that("compact reports preserve the task and repair only against checked facts", {
+  for (compact in c(TRUE, FALSE)) {
+    x <- delivery_worker(list(delivery_action(), delivery_text("[size] 3 because of omissions"),
+                              delivery_text("[size] 3")))
+    valid <- function(t) verify_claims(t, c(size = "3"))
+    out <- x$run(checkpoint = x$read, verify = valid, max_turns = 4L,
+                 compact_report = compact, repair_hint = "Check all claims.")
+    expect_identical(out$text, "[size] 3")
+    expect_equal(x$writes, 1)
+    expect_identical(out$task_state$details$claim_audit$status, "supported")
+    expect_true(out$task_state$details$corrected)
+    expect_length(out$usage_records, 3L)
+    for (q in x$requests[-1]) {
+      expect_length(q$tools, 0)
+      roles <- vapply(q$messages, function(m) m$role, "")
+      expect_identical("tool" %in% roles, !compact)
+      expect_true(any(vapply(q$messages, function(m) identical(m$content, "Report"), TRUE)))
+    }
+    prompt <- as.character(jsonlite::toJSON(x$requests[[3]]$messages))
+    expect_match(prompt, "size.*unsupported")
+    expect_false(grepl("because of omissions", prompt))
+    expect_true(any(vapply(out$messages_added, function(m) m$role == "tool", TRUE)))
+  }
+  x <- delivery_worker(list(delivery_text("[size] 3")))
+  expect_error(x$run(compact_report = TRUE), "checkpoint")
+  out <- x$run(verify = function(t) verify_claims(t, list(size = function(s) stop("private"))),
+               repair_hint = "Retry")
+  expect_identical(out$decision$reason, "verification_error")
+  expect_length(x$requests, 1L)
+  expect_identical(out$text, "")
+})
+
+test_that("a changed source cannot be released by an unchanged hook reply", {
+  x <- delivery_worker(list(delivery_text("[size] 3")))
+  x$evidence <- "r1"
+  out <- x$run(checkpoint = x$read, verify = function(t) verify_claims(t, c(size = "3")),
+               hooks = create_hooks(on_generation_end = function(r) {
+                 x$evidence <- "r2"
+                 r
+               }))
+  expect_identical(out$decision$reason, "revision_rejected")
+  expect_identical(out$text, "")
+})
+
+test_that("a partial claim report never becomes checked output or repair input", {
+  truncated <- list(text = "unchecked prefix", finish_reason = "length")
+  for (retry in c(TRUE, FALSE)) {
+    x <- delivery_worker(list(truncated, if (retry) delivery_text("[x] valid") else truncated))
+    out <- x$run(checkpoint = function() "snapshot", compact_report = TRUE,
+                 verify = function(t) verify_claims(t, c(x = "valid")), max_turns = 4L)
+    expect_length(x$requests, 2L)
+    expect_false(grepl("unchecked prefix", as.character(jsonlite::toJSON(x$requests[[2L]]))))
+    expect_identical(out$text, if (retry) "[x] valid" else "")
+    expect_identical(out$task_state$can_finalize, retry)
+    expect_length(out$usage_records, 2L)
+  }
+})

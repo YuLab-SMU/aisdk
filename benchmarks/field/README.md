@@ -217,3 +217,51 @@ separately. The automatic bar detector compares the silhouette against
 reference values. Inspect flagged figures before deciding whether the
 chart is misleading. Number matching alone cannot establish that a value
 was attached to the right group or that a claim was justified.
+
+### Two rounds of claim verification
+
+The additional suites use six other data sources. Round A covers changes
+between warning conditions, achievement gaps within schools and spatial
+prediction errors. Round B covers matched voltage measurements, trimmed
+group medians and paired changes across consecutive days. Use boot, nlme,
+ggplot2 and carData for data extraction. Record their versions. Run the
+two rounds sequentially with a maximum of two workers in total.
+
+```sh
+Rscript --vanilla claims_data.R inputs
+for round in a b; do
+  run="run-$round"
+  python3 -B delivery.py "inputs/$round" "$run" --image "$IMAGE" --base "$BASE" --current "$CURRENT" --workers 2
+  python3 -B "$run/delivery_score.py" "inputs/$round" "$run"
+  python3 -B "$run/delivery_review.py" mask "inputs/$round" "$run" "review-$round"
+done
+```
+
+Both arms receive the same four required statements from `claims.R`.
+Each must name the leader, the runner-up and unrounded gap formatted to
+two decimals, the coverage of observed groups and the group with the
+smallest sample. A missing numeric key does not establish an exclusion.
+The isolated arm's local rules derive statements solely from the submitted
+table, the unit in the task and the observed input keys. Its report calls
+omit the tool transcript and include the latest stable table and plot.
+The model never receives the independent scores or replacement data.
+
+Use the randomized packets to inspect the figures and statements as above.
+Compute reference values from the two input snapshots independently. Grade
+the report on the original data. Record semantic and visual defects before
+joining. An extra sentence or a missing, repeated or inaccurate statement
+fails the separate exact-text criterion even if the numbers occur elsewhere.
+
+```sh
+for round in a b; do
+  python3 -B "run-$round/delivery_review.py" join "inputs/$round" "run-$round" "review-$round"
+done
+```
+
+Report the per-claim columns, all four together (`grounded`) and full
+delivery (`full`). Keep failed runs in every denominator. Separate unknown
+usage from zero tokens. Compare paired totals on fully metered pairs and
+divide all known usage by full deliveries for the cost of producing one
+usable result. This experiment tests a controlled report format. It cannot
+establish support for unrestricted prose or isolate the effect of a single
+runtime change.

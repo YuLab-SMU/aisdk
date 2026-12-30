@@ -179,6 +179,7 @@ Agent <- R6::R6Class(
     #'   the worker keep using tools through the last turn.
     #' @param verify Optional trusted read-only function of the candidate
     #'   answer text. Inspect independent evidence and return TRUE to accept.
+    #'   Return [verify_claims()] directly for per-claim audits and feedback.
     #'   Errors, invalid check results and rejected answers block completion.
     #'   Never evaluate model output in the host process. Incompatible with
     #'   `direct_tool`. A changed answer from a generation-end hook must
@@ -201,6 +202,10 @@ Agent <- R6::R6Class(
     #'   resume reporting after a stop, bind the same validated artifacts in
     #'   a new call with an explicit budget and no allowed tools. Never send
     #'   secrets. Missing, invalid or changed evidence blocks publication.
+    #' @param compact_report When TRUE, send just the initial instructions,
+    #'   the checked checkpoint and current correction on tool-free report
+    #'   calls. The host must supply self-contained evidence. Full local
+    #'   history and accounting are retained. Requires `checkpoint`.
     #' @param recover If TRUE, allow one extra attempt at a failed stateless
     #'   model request within the original limits. Only before a tool starts
     #'   or once tools are disabled for reporting. No stream, tool action,
@@ -209,13 +214,15 @@ Agent <- R6::R6Class(
     #'   the worker gets one opportunity to issue a smaller request from
     #'   the last complete history. After a successful tool result, an
     #'   output-limit stop with no text or calls may use one remaining turn
-    #'   to report without tools. Both count against the existing limits.
+    #'   to report without tools. A truncated checkpoint report can also
+    #'   be regenerated once from scratch within budget. When verification
+    #'   is enabled, a blocked result never returns a partial report in text.
     #' @return A generation result with task state and usage.
     run_isolated = function(task, allowed_tools = character(), max_turns = 3L,
                             max_tool_calls = 2L, max_tokens = 1024L, timeout = 60,
                             hooks = NULL, direct_tool = NULL, reserve_final_turn = NULL,
                             verify = NULL, repair_hint = NULL, checkpoint = NULL,
-                            recover = FALSE) {
+                            recover = FALSE, compact_report = FALSE) {
       if (!is.character(task) || length(task) != 1L || is.na(task) || !nzchar(trimws(task))) {
         rlang::abort("Delegation requires a non-empty task.")
       }
@@ -247,6 +254,10 @@ Agent <- R6::R6Class(
       if (!isTRUE(reserve_final_turn) && !isFALSE(reserve_final_turn)) {
         rlang::abort("reserve_final_turn must be TRUE or FALSE.")
       }
+      if ((!isTRUE(compact_report) && !isFALSE(compact_report)) ||
+          (isTRUE(compact_report) && is.null(checkpoint))) {
+        rlang::abort("compact_report requires a boolean and a checkpoint when enabled.")
+      }
       if (!isTRUE(recover) && !isFALSE(recover)) rlang::abort("recover must be TRUE or FALSE.")
       if (isTRUE(recover) && !is.null(direct_tool)) {
         rlang::abort("recover cannot be combined with direct_tool.")
@@ -274,7 +285,7 @@ Agent <- R6::R6Class(
       limits <- list(max_turns = max_turns, max_model_calls = max_turns,
                      strict_tools = TRUE, direct_tool = direct_tool,
                      reserve_final_turn = reserve_final_turn, automatic = automatic,
-                     checkpoint = checkpoint, recover = recover,
+                     checkpoint = checkpoint, recover = recover, compact_report = compact_report,
                      verify = verify, repair_hint = repair_hint,
                      max_tool_calls = max_tool_calls, tool_starts = 0L,
                      deadline = proc.time()[["elapsed"]] + timeout)

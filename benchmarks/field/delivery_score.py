@@ -61,7 +61,8 @@ def reference(path):
         delta = ((z[20]-z[8])/12 - (z[8]-z[0])/8).abs()
         out = delta.groupby(level="Diet").agg(["size", "median"]).rename(columns={"median":"mean"})
     else:
-        raise ValueError(path)
+        from claims_suite import compute
+        out = compute(path.stem, x)
     return [(int(g), int(r["size"]), float(r["mean"])) for g, r in out.iterrows()]
 
 
@@ -107,6 +108,15 @@ def score(folder, root):
         row[stage+"_ok"] = ok and row[stage+"_table"] and row[stage+"_bars"] != "no image"
     row["complete"] = (row["status"] == "completed" and row["original_ok"] and
                        row["clean_ok"] and row["hold_ok"])
+    if (folder / "claims.txt").exists():
+        from claims_suite import assertions
+        answer = t.get("text", "")
+        expected = assertions(ref, root / (task + ".csv"))
+        lines = [x.strip() for x in answer.splitlines() if x.strip()]
+        for key, value in expected.items():
+            row["claim_" + key] = lines.count(f"[{key}] {value}") == 1
+        row["grounded"] = (len(lines) == len(expected) and
+                           all(row["claim_" + k] for k in expected))
     return row
 
 
@@ -134,7 +144,7 @@ def controls(root):
                     draw = ImageDraw.Draw(canvas)
                     for j, (_, _, v) in enumerate(truth):
                         x = int(1100 * j / len(truth)) + 10
-                        height = int(500 * v / peak * (.4 if bad and j == 0 else 1))
+                        height = int(500 * v / peak * (.4 if bad and v == peak else 1))
                         draw.rectangle((x,550-height,x+int(490/len(truth)),550), fill="steelblue")
                     canvas.save(img)
                     assert (bar_check(img, truth) == "match") != bad

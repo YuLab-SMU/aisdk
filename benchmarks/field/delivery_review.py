@@ -82,6 +82,8 @@ def combine(out, directory):
         if not text.strip() or len(text.split()) > 80:
             df.loc[mask, "claims"] = 0
     df["full"] = df.complete & df.numbers & df.charts.eq(1) & df.claims.eq(1)
+    if "grounded" in df:
+        df["full"] &= df.grounded
     df.to_csv(directory / "reviewed.csv", index=False)
     print(df.groupby("arm")[["original_ok","clean_ok","hold_ok","complete","charts","claims","full"]].sum())
 

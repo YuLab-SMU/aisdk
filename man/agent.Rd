@@ -147,7 +147,8 @@ OS sandbox. Check \code{result$task_state$status} before using the text.
   verify = NULL,
   repair_hint = NULL,
   checkpoint = NULL,
-  recover = FALSE
+  recover = FALSE,
+  compact_report = FALSE
 )}\if{html}{\out{</div>}}
 }
 
@@ -184,6 +185,7 @@ the worker keep using tools through the last turn.}
 
 \item{\code{verify}}{Optional trusted read-only function of the candidate
 answer text. Inspect independent evidence and return TRUE to accept.
+Return \code{\link[=verify_claims]{verify_claims()}} directly for per-claim audits and feedback.
 Errors, invalid check results and rejected answers block completion.
 Never evaluate model output in the host process. Incompatible with
 \code{direct_tool}. A changed answer from a generation-end hook must
@@ -213,6 +215,11 @@ secrets. Missing, invalid or changed evidence blocks publication.}
 model request within the original limits. Only before a tool starts
 or once tools are disabled for reporting. No stream, tool action,
 refusal or stateful request is replayed.}
+
+\item{\code{compact_report}}{When TRUE, send just the initial instructions,
+the checked checkpoint and current correction on tool-free report
+calls. The host must supply self-contained evidence. Full local
+history and accounting are retained. Requires \code{checkpoint}.}
 }
 \if{html}{\out{</div>}}
 }
@@ -221,7 +228,9 @@ A truncated native tool batch never starts. When possible,
 the worker gets one opportunity to issue a smaller request from
 the last complete history. After a successful tool result, an
 output-limit stop with no text or calls may use one remaining turn
-to report without tools. Both count against the existing limits.
+to report without tools. A truncated checkpoint report can also
+be regenerated once from scratch within budget. When verification
+is enabled, a blocked result never returns a partial report in text.
 }
 
 \subsection{Returns}{
