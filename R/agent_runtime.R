@@ -910,6 +910,10 @@ run_agent_runtime <- function(model,
     ))
   }
   provider_status <- NULL
+  recovery_note <- NULL
+  retried_batch <- FALSE
+  report_only <- FALSE
+  retried_answer <- FALSE
   summarize <- TRUE
   failure <- tryCatch(
     {
@@ -986,9 +990,20 @@ run_agent_runtime <- function(model,
 
         closing <- FALSE
         request <- c(list(messages = messages), base_params)
-        if (isTRUE(limits$reserve_final_turn) && length(tools)) {
+        if (isTRUE(limits$strict_tools)) {
           turns_left <- min(limits$max_turns - step, limits$max_model_calls - length(scope$records))
           tools_left <- max(0, limits$max_tool_calls - max(dispatch$started, limits$tool_starts))
+        }
+        if (report_only) {
+          closing <- TRUE
+          request$tools <- request$tool_choice <- NULL
+          note <- paste(
+            "Your previous response reached the output limit without a visible answer.",
+            "No more tools are available. Report results briefly using only existing evidence.",
+            "Explicitly state any incomplete or unverified work."
+          )
+          request$messages <- c(messages, list(list(role = "user", content = note)))
+        } else if (isTRUE(limits$reserve_final_turn) && length(tools)) {
           closing <- turns_left <= 1L || tools_left == 0L
           if (closing) {
             request$tools <- NULL
@@ -1007,6 +1022,18 @@ run_agent_runtime <- function(model,
           # Keep only the current allowance on the outbound copy. Previous
           # reminders must not accumulate or become part of the user's task.
           request$messages <- c(messages, list(list(role = "user", content = note)))
+        } else if (isTRUE(limits$strict_tools) && length(all_tool_results) &&
+                   limits$max_turns >= 5L && turns_left <= 3L) {
+          note <- sprintf(paste(
+            "Model calls left including this one = %d. Tool starts left = %d.",
+            "Preserve working outputs. Verify any final changes before reporting."
+          ), turns_left, tools_left)
+          request$messages <- c(messages, list(list(role = "user", content = note)))
+        }
+        replacing_batch <- !is.null(recovery_note)
+        if (replacing_batch) {
+          request$messages <- c(request$messages, list(list(role = "user", content = recovery_note)))
+          recovery_note <- NULL
         }
         params <- prepare_model_request(scope, model, request,
                                         "main", initial_messages_len)
@@ -1140,8 +1167,40 @@ run_agent_runtime <- function(model,
         }
         provider_status <- provider_terminal_status(result$finish_reason)
         if (!is.null(provider_status)) {
+          # Never dispatch or echo a prefix, even when it contains a
+          # syntactically valid call. A fresh batch and a final response
+          # must both fit. Stateful cursors cannot discard a partial turn.
+          truncated <- isTRUE(limits$strict_tools) && !closing && !replacing_batch &&
+            !isTRUE(stream) && !isTRUE(use_text_tool_fallback) &&
+            is.null(limits$direct_tool) && is.null(responses_cursor_size(model)) &&
+            tolower(result$finish_reason) %in% c("length", "max_tokens", "max_output_tokens")
+          if (truncated && !retried_batch && length(tools) && turns_left >= 3L &&
+              tools_left > 0L && agent_runtime_has_tool_calls(result)) {
+            retried_batch <- TRUE
+            recovery_note <- paste(
+              "Your last tool request exceeded the output limit. Nothing in that batch ran.",
+              "Issue one smaller complete tool call now. Split large changes into steps."
+            )
+            trace <- run_trace_add(trace, "discarded_tool_batch", list(
+              step = step, reason = result$finish_reason
+            ))
+            provider_status <- NULL
+            next
+          }
+          if (truncated && turns_left > 1L && !agent_runtime_has_tool_calls(result) &&
+              !nzchar(trimws(result$text %||% "")) && length(all_tool_results) &&
+              !agent_runtime_tool_results_have_error(utils::tail(all_tool_results, 1L))) {
+            report_only <- TRUE
+            trace <- run_trace_add(trace, "empty_truncation", list(step = step))
+            provider_status <- NULL
+            next
+          }
           summarize <- FALSE
           decision <- terminal_decision(provider_status, result$finish_reason)
+          break
+        }
+        if (replacing_batch && !agent_runtime_has_tool_calls(result)) {
+          decision <- new_agent_decision("blocked", reason = "missing_replacement_call")
           break
         }
         if (isTRUE(limits$strict_tools) && agent_runtime_has_tool_calls(result) &&
@@ -1408,6 +1467,30 @@ run_agent_runtime <- function(model,
           break
         }
 
+        if (is.function(limits$verify)) {
+          accepted <- tryCatch(limits$verify(result$text), error = function(e) NULL)
+          expired <- proc.time()[["elapsed"]] >= limits$deadline
+          trace <- run_trace_add(trace, "candidate_check", list(
+            step = step, passed = isTRUE(accepted), correction = retried_answer
+          ))
+          if (expired || !isTRUE(accepted)) {
+            if (!expired && identical(accepted, FALSE) && !retried_answer &&
+                !is.null(limits$repair_hint) && turns_left > 1L && !closing) {
+              retried_answer <- TRUE
+              messages <- c(messages, list(list(role = "user", content = paste(
+                "The host rejected the previous answer.", limits$repair_hint
+              ))))
+              next
+            }
+            reason <- if (expired) "timeout" else if (identical(accepted, FALSE)) {
+              "verification_failed"
+            } else "verification_error"
+            decision <- new_agent_decision("blocked", reason = reason)
+            result$text <- ""
+            summarize <- FALSE
+            break
+          }
+        }
         decision <- new_agent_decision("finalize", reason = "completed")
         summarize <- FALSE
         break

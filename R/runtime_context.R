@@ -93,11 +93,26 @@ result_page <- function(store, branch, id, detail = "summary", offset = 0, limit
   list(handle = h, content = content, next_offset = if (offset + n < total) offset + n)
 }
 
+# A worker without a reader cannot redeem handles. Keep the end of a log
+# (exit diagnostics, test summary) as well as its beginning. The marker
+# counts against the same character allowance as the content.
+bounded_result_preview <- function(text, width) {
+  marker <- sprintf("\n[Partial result, %d chars. Middle omitted.]\n", nchar(text))
+  keep <- width - nchar(marker)
+  head <- floor(keep / 2)
+  paste0(substr(text, 1L, head), marker,
+         substr(text, nchar(text) - (keep - head) + 1L, nchar(text)))
+}
+
 # Only the copy sent to a model is shortened. Keep all_tool_results intact
 # even for tools returning data frames and other R objects.
 budget_tool_results <- function(scope, results, tools = NULL) {
   n <- max(1L, length(results))
-  default_width <- min(4096, max(128, floor(scope$window / (2 * n))))
+  # Only child sessions bind a reader to this worker's result store.
+  # An arbitrary delegated tool named context_get does not have that access.
+  inline <- inherits(scope$session, "BoundedChatSession") &&
+    (isTRUE(scope$limits$strict_tools) || is.null(find_tool(tools, "context_get")))
+  default_width <- min(if (inline) 8192 else 4096, max(128, floor(scope$window / (2 * n))))
   for (i in seq_along(results)) {
     tr <- results[[i]]
     cap <- find_tool(tools, tr$name)$meta[["max_result_chars"]]
@@ -105,13 +120,17 @@ budget_tool_results <- function(scope, results, tools = NULL) {
       min(default_width, floor(cap))
     } else default_width
     text <- paste(tr$result, collapse = "\n")
-    if (nchar(text) <= width || identical(tr$name, "context_get")) next
-    h <- store_tool_result(scope, tr, text, min(800L, width))
-    shown <- paste0("[Partial result, ", h$chars, " chars. context_get handle_id=", h$id,
-                    ", detail=full]\n", h$summary)
-    if (nchar(shown) > width) shown <- trim_context_preview(shown, width)
+    if (nchar(text) <= width || (!inline && identical(tr$name, "context_get"))) next
+    if (inline) {
+      shown <- bounded_result_preview(text, width)
+    } else {
+      h <- store_tool_result(scope, tr, text, min(800L, width))
+      shown <- paste0("[Partial result, ", h$chars, " chars. context_get handle_id=", h$id,
+                      ", detail=full]\n", h$summary)
+      if (nchar(shown) > width) shown <- trim_context_preview(shown, width)
+      results[[i]]$handle_id <- h$id
+    }
     scope$saved_tokens <- scope$saved_tokens + max(0, context_tokens(text) - context_tokens(shown))
-    results[[i]]$handle_id <- h$id
     results[[i]]$model_result <- shown
   }
   results

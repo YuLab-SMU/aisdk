@@ -175,10 +175,25 @@ Agent <- R6::R6Class(
     #'   worker and withhold tools on the last turn or once no starts remain.
     #'   An over-budget batch still blocks the run. Requires at least two
     #'   turns and cannot be combined with `direct_tool`.
+    #' @param verify Optional trusted read-only function of the candidate
+    #'   answer text. Inspect independent evidence and return TRUE to accept.
+    #'   Errors, invalid check results and rejected answers block completion.
+    #'   Never evaluate model output in the host process. Incompatible with
+    #'   `direct_tool`. The check runs before generation-end hooks.
+    #' @param repair_hint Optional fixed instruction from the host. On a
+    #'   literal FALSE from `verify`, allow one correction within the original
+    #'   limits. The worker can still use permitted tools, so enable only
+    #'   where additional actions are safe. No prior action is replayed.
+    #' @details A truncated native tool batch never starts. When possible,
+    #'   the worker gets one opportunity to issue a smaller request from
+    #'   the last complete history. After a successful tool result, an
+    #'   output-limit stop with no text or calls may use one remaining turn
+    #'   to report without tools. Both count against the existing limits.
     #' @return A generation result with task state and usage.
     run_isolated = function(task, allowed_tools = character(), max_turns = 3L,
                             max_tool_calls = 2L, max_tokens = 1024L, timeout = 60,
-                            hooks = NULL, direct_tool = NULL, reserve_final_turn = FALSE) {
+                            hooks = NULL, direct_tool = NULL, reserve_final_turn = FALSE,
+                            verify = NULL, repair_hint = NULL) {
       if (!is.character(task) || length(task) != 1L || is.na(task) || !nzchar(trimws(task))) {
         rlang::abort("Delegation requires a non-empty task.")
       }
@@ -209,6 +224,13 @@ Agent <- R6::R6Class(
       if (reserve_final_turn && (max_turns < 2L || !is.null(direct_tool))) {
         rlang::abort("reserve_final_turn needs two or more turns without direct_tool.")
       }
+      if (!is.null(verify) && (!is.function(verify) || !is.null(direct_tool))) {
+        rlang::abort("verify requires a function and cannot be combined with direct_tool.")
+      }
+      if (!is.null(repair_hint) && (is.null(verify) || !is.character(repair_hint) ||
+          length(repair_hint) != 1L || is.na(repair_hint) || !nzchar(trimws(repair_hint)))) {
+        rlang::abort("repair_hint requires verify and a non-empty string.")
+      }
       if (!is.null(direct_tool)) {
         if (length(allowed_tools) != 1L || !identical(direct_tool, unname(allowed_tools))) {
           rlang::abort("direct_tool must be the sole allowed tool.")
@@ -219,6 +241,7 @@ Agent <- R6::R6Class(
       limits <- list(max_turns = max_turns, max_model_calls = max_turns,
                      strict_tools = TRUE, direct_tool = direct_tool,
                      reserve_final_turn = reserve_final_turn,
+                     verify = verify, repair_hint = repair_hint,
                      max_tool_calls = max_tool_calls, tool_starts = 0L,
                      deadline = proc.time()[["elapsed"]] + timeout)
       session <- BoundedChatSession$new(limits, model = self$model)

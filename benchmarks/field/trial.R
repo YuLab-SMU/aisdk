@@ -1,5 +1,11 @@
 # Each arm sees the same tools, prompt and container. Model-generated code
 # executes only inside the disposable offline container prepared by paired.py.
+# A frozen baseline library can be selected independently for each arm.
+if (nzchar(Sys.getenv("AISDK_TRIAL_LIBRARY"))) {
+  lib <- Sys.getenv("AISDK_TRIAL_LIBRARY")
+  stopifnot(dir.exists(file.path(lib, "aisdk")))
+  .libPaths(c(lib, .libPaths()))
+}
 suppressPackageStartupMessages(library(aisdk))
 argv <- commandArgs(TRUE)
 id <- argv[1]
@@ -38,19 +44,25 @@ meter <- R6::R6Class("Meter", inherit = LanguageModelV1, public = list(
       log$views <- log$views + 1L
     }
     params$total_timeout_seconds <- max(0.001, min(100, left()))
+    # Capture the actual evidence arriving at the provider boundary.
+    observations <- Filter(function(m) identical(m$role, "tool"), params$messages)
+    sizes <- lapply(observations, function(m) nchar(m$content))
     response <- backend$do_generate(params)
     # The raw arm decodes wire arguments itself. Retain original JSON for
     # an offline transport audit against both the old and the new parser.
     original <- response$raw_response$choices[[1L]]$message$tool_calls
     args <- lapply(original, function(x) x[["function"]]$arguments)
     log$requests[[n]] <- list(tokens = response$usage$total_tokens, reason = response$finish_reason,
-                              payloads = args,
+                              payloads = args, tool_chars = sizes,
+                              returned_model = response$raw_response$model,
                               text = response$text, requested = length(response$tool_calls))
     response
   }
 ))$new(backend$provider, backend$model_id, backend$capabilities)
 
 command <- function(command) {
+  if (!is.character(command) || length(command) != 1L || is.na(command) ||
+      !nzchar(trimws(command))) stop("Expected a nonempty command")
   index <- length(log$actions) + 1L
   if (index > limit || left() <= 0) stop("tool budget exhausted")
   view <- identical(command, "view_plot")
@@ -59,7 +71,7 @@ command <- function(command) {
     'test -f plot.png && test "$(stat -c%s plot.png)" -lt 1500000 && base64 -w0 plot.png'
   } else {
     # Drain excess output locally. A short reader alone causes SIGPIPE.
-    'timeout -k 1 25 bash -lc "$1" 2>&1 | { head -c 9000; cat >/dev/null; }; exit ${PIPESTATUS[0]}'
+    'timeout -k 1 25 bash -o pipefail -lc "$1" 2>&1 | { head -c 9000; cat >/dev/null; }; exit ${PIPESTATUS[0]}'
   }
   res <- processx::run("docker", c("exec",id,"timeout","28","bash","-c",script,"cmd",command),
                        timeout = 32000, error_on_status = FALSE, encoding = "UTF-8")
@@ -86,12 +98,21 @@ bare <- function() {
       ok <- identical(result$finish_reason, "stop") && nzchar(trimws(result$text))
       return(list(status=if (ok) "completed" else "incomplete", text=result$text))
     }
+    # A valid-looking prefix may belong to a truncated batch. Never execute
+    # it, even when the provider decoded a syntactically valid object.
+    incomplete <- result$finish_reason %in% c("length", "max_tokens", "max_output_tokens")
+    if (!incomplete && !(result$finish_reason %in% c("stop", "tool_calls"))) {
+      return(list(status = "incomplete", text = ""))
+    }
     messages <- c(messages, list(result$raw_response$choices[[1L]]$message))
     for (tc in result$raw_response$choices[[1L]]$message$tool_calls) {
       response <- tryCatch({
+        if (incomplete) stop("Truncated request. No commands in this batch ran.")
         fn <- tc[["function"]]
         stopifnot(fn$name == "terminal")
-        command(jsonlite::parse_json(fn$arguments, simplifyVector = FALSE)$command)
+        args <- jsonlite::parse_json(fn$arguments, simplifyVector = FALSE)
+        stopifnot(identical(names(args), "command"))
+        command(args[["command"]])
       }, error=function(e) paste("Tool error", conditionMessage(e)))
       messages <- c(messages, list(meter$format_tool_result(tc$id, tc[["function"]]$name, response)))
     }

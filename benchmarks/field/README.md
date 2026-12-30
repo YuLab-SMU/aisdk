@@ -128,3 +128,39 @@ before using it. Review earlier and later images side by side.
 
 These runs do not measure human trust, long-term use or general superiority
 over another agent product. Report exploratory follow-ups separately.
+
+## Running a transfer comparison
+
+Use two separate R library directories containing installed copies of
+`aisdk`. Set `BASE` to the baseline directory and `CURRENT` to the candidate.
+Install `dplyr` and `ggplot2` on the host. From this directory run
+
+```sh
+Rscript --vanilla transfer_data.R inputs
+python3 transfer.py inputs runs --image "$IMAGE" --base "$BASE" --current "$CURRENT"
+python3 runs/transfer_score.py inputs runs
+```
+
+The three arms share a task, terminal, network boundary and budgets. The
+CLI uses the baseline provider and a hand-written native tool loop. Both
+agent arms call `run_isolated()` with their own installed library. The
+driver enables Bash pipefail and rejects incomplete batches even in the
+CLI. This changes the behavior of older field trials. There is no answer
+key, validator or repair hint in the model task. The manifest records
+inputs, scripts, installed code hashes, local image ID and every scheduled
+job before dispatch. Preserve it along with the trials and input versions.
+
+Five independent questions use real housing, storm, employment, county
+and mileage observations. Each script runs again in two new containers,
+first on the original input, then on a shuffled subset withheld from the
+worker. The second replay tests transfer of the saved program without
+further model calls. Column names and row order can vary. Each expected
+metric must match an entire distinct numeric column after matching keys.
+Rates accept proportions or percentages. Review labels and units separately.
+
+Report the original, clean and held results independently. The stricter
+`complete` column requires all three plus a completed response. Count
+transport failures and missing work, and report them separately as well.
+PNG checks cover decoding, size and visual contrast. Inspect the rendered
+plots and final claims before drawing conclusions about their content.
+A single run per model and task measures those runs only.

@@ -143,7 +143,9 @@ OS sandbox. Check \code{result$task_state$status} before using the text.
   timeout = 60,
   hooks = NULL,
   direct_tool = NULL,
-  reserve_final_turn = FALSE
+  reserve_final_turn = FALSE,
+  verify = NULL,
+  repair_hint = NULL
 )}\if{html}{\out{</div>}}
 }
 
@@ -175,9 +177,28 @@ text output is safe to disclose. Other outcomes block the task.}
 worker and withhold tools on the last turn or once no starts remain.
 An over-budget batch still blocks the run. Requires at least two
 turns and cannot be combined with \code{direct_tool}.}
+
+\item{\code{verify}}{Optional trusted read-only function of the candidate
+answer text. Inspect independent evidence and return TRUE to accept.
+Errors, invalid check results and rejected answers block completion.
+Never evaluate model output in the host process. Incompatible with
+\code{direct_tool}. The check runs before generation-end hooks.}
+
+\item{\code{repair_hint}}{Optional fixed instruction from the host. On a
+literal FALSE from \code{verify}, allow one correction within the original
+limits. The worker can still use permitted tools, so enable only
+where additional actions are safe. No prior action is replayed.}
 }
 \if{html}{\out{</div>}}
 }
+\subsection{Details}{
+A truncated native tool batch never starts. When possible,
+the worker gets one opportunity to issue a smaller request from
+the last complete history. After a successful tool result, an
+output-limit stop with no text or calls may use one remaining turn
+to report without tools. Both count against the existing limits.
+}
+
 \subsection{Returns}{
 A generation result with task state and usage.
 }

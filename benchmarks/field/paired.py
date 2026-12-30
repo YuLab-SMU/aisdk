@@ -4,6 +4,7 @@ import concurrent.futures
 import contextlib
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 
@@ -76,11 +77,14 @@ def replay(image, file, source, script, target):
         (target/"replay.log").write_bytes(proc.stdout)
         collect(cid,target)
 
-def run_driver(driver, cid, arm, model, folder, turns, max_tokens):
+def run_driver(driver, cid, arm, model, folder, turns, max_tokens, library=None):
     args = ["Rscript", "--vanilla", str(driver), cid, arm, model, str(folder),
             str(turns), str(max_tokens)]
     try:
-        result = subprocess.run(args, capture_output=True, timeout=360)
+        env = os.environ.copy()
+        if library:
+            env["AISDK_TRIAL_LIBRARY"] = str(library)
+        result = subprocess.run(args, capture_output=True, timeout=360, env=env)
         code, log = result.returncode, result.stdout + result.stderr
     except subprocess.TimeoutExpired as exc:
         code, log = 124, b"Runner timeout at 360s\n" + (exc.stderr or b"")

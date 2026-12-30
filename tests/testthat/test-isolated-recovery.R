@@ -1,0 +1,141 @@
+isolated_batch <- function(reason = "tool_calls", key = "ok") {
+  list(text = "", finish_reason = reason, usage = list(total_tokens = 11L),
+       tool_calls = list(list(id = "r1", name = "read", arguments = list(key = key))))
+}
+
+isolated_reader <- function(responses, output = "done", meta = list()) {
+  m <- MockModel$new(responses)
+  log <- new.env(parent = emptyenv())
+  log$keys <- character()
+  t <- tool("read", "Read by key", z_object(key = z_string()), function(key) {
+    log$keys <- c(log$keys, key)
+    output
+  }, meta = c(list(delegatable = TRUE), meta))
+  a <- create_agent("review", "Review", model = m, tools = list(t))
+  list(worker = a, model = m, log = log)
+}
+
+isolated_done <- function(text = "done") list(text = text, finish_reason = "stop")
+
+test_that("workers without a result reader keep bounded, usable evidence", {
+  run <- function(value, cap = NULL) {
+    x <- isolated_reader(list(isolated_batch(), isolated_done()), value,
+                         list(max_result_chars = cap))
+    res <- x$worker$run_isolated("read", "read")
+    expect_identical(res$task_state$status, "completed")
+    expect_identical(res$all_tool_results[[1]]$raw_result, value)
+    expect_null(res$all_tool_results[[1]]$handle_id)
+    expect_length(x$model$last_params$tools, 1)
+    tail(x$model$last_params$messages, 1L)[[1]]$content
+  }
+  value <- paste0("top", strrep("\u754c", 8186L), "end")
+  expect_identical(run(value), value)
+  for (cap in c(128L, 129L, 8192L)) {
+    shown <- run(paste0(value, "!"), cap)
+    expect_equal(nchar(shown), cap)
+    expect_match(shown, "^top")
+    expect_match(shown, "Middle omitted")
+    expect_match(shown, "end!$")
+    expect_false(grepl("context_get", shown))
+  }
+  expect_equal(nchar(run(paste0(value, "!"))), 8192L)
+})
+
+test_that("an incomplete tool batch never runs, even when the prefix is valid", {
+  bad <- isolated_batch("length", "prefix")
+  bad$text <- "partial candidate"
+  bad$tool_calls[[2]] <- list(id = "r2", name = "read", arguments = list())
+  x <- isolated_reader(list(bad, function(params) {
+    wire <- as.character(jsonlite::toJSON(params$messages, auto_unbox = TRUE))
+    expect_false(grepl("prefix|partial candidate|r2", wire))
+    expect_match(wire, "Nothing in that batch ran")
+    isolated_batch()
+  }, isolated_done()))
+  res <- x$worker$run_isolated("read", "read", max_tool_calls = 1L)
+  expect_identical(x$log$keys, "ok")
+  expect_identical(res$task_state$status, "completed")
+  expect_length(res$usage_records, 3L)
+  expect_equal(res$usage$total_tokens, 22L)
+  expect_identical(res$usage_records[[1L]]$finish_reason, "length")
+  expect_length(res$tool_attempts, 1L)
+  expect_false(grepl("Nothing in", as.character(jsonlite::toJSON(res$messages_added))))
+  for (second in list(bad, isolated_done("success"))) {
+    x <- isolated_reader(list(bad, second, isolated_done()))
+    res <- x$worker$run_isolated("read", "read")
+    expect_identical(res$task_state$status, "blocked")
+    expect_length(res$usage_records, 2L)
+    expect_length(x$log$keys, 0L)
+  }
+})
+
+test_that("recovery respects the existing allowance and provider boundaries", {
+  for (options in list(list(max_turns = 2L), list(max_tool_calls = 0L),
+                       list(direct_tool = "read"))) {
+    x <- isolated_reader(list(isolated_batch("max_tokens"), isolated_batch()))
+    r <- do.call(x$worker$run_isolated, c(list("read", "read"), options))
+    expect_identical(r$task_state$status, "blocked")
+    expect_length(r$usage_records, 1L)
+    expect_length(x$log$keys, 0L)
+  }
+  for (reason in c("content_filter", "cancelled", "error", "incomplete", "refusal")) {
+    x <- isolated_reader(list(isolated_batch(reason), isolated_batch()))
+    r <- x$worker$run_isolated("read", "read")
+    expect_length(r$usage_records, 1L)
+    expect_length(x$log$keys, 0L)
+    expect_identical(r$decision$reason, reason)
+  }
+})
+
+test_that("a trusted rejection allows one explicit correction under the same limits", {
+  x <- isolated_reader(list(isolated_done("unchecked"), isolated_batch(), isolated_done("ready")))
+  check <- function(text) identical(text, "ready") && identical(x$log$keys, "ok")
+  r <- x$worker$run_isolated("read", "read", max_tool_calls = 1L, verify = check,
+                             repair_hint = "Check the evidence again.")
+  expect_identical(r$text, "ready")
+  expect_equal(r$task_state$budget$model_calls, 3)
+  expect_equal(r$task_state$budget$tool_calls_started, 1)
+  expect_identical(r$task_state$status, "completed")
+  expect_error(x$worker$run_isolated("read", repair_hint = "again"), "verify")
+  expect_error(x$worker$run_isolated("read", "read", verify = check,
+                                     direct_tool = "read"), "direct_tool")
+  for (verify in list(function(x) FALSE, function(x) NA, function(x) "yes",
+                      function(x) stop("secret"))) {
+    x <- isolated_reader(rep(list(isolated_done("unchecked")), 3))
+    res <- x$worker$run_isolated("read", verify = verify, repair_hint = "retry")
+    expect_identical(res$task_state$status, "blocked")
+    expect_identical(res$text, "")
+    expect_equal(res$task_state$budget$model_calls, if (identical(
+      res$decision$reason, "verification_failed")) 2L else 1L)
+    expect_false(grepl("secret", paste(capture.output(str(res$run_trace)), collapse = "")))
+  }
+  x <- isolated_reader(list(isolated_done()))
+  r <- x$worker$run_isolated("read", verify = function(x) FALSE)
+  expect_length(r$usage_records, 1L)
+  expect_identical(r$decision$reason, "verification_failed")
+})
+
+test_that("empty output exhaustion can use one remaining reporting turn only", {
+  empty <- list(text = "", finish_reason = "length")
+  for (final in list(isolated_done(), empty, isolated_batch())) {
+    x <- isolated_reader(list(isolated_batch(), empty, final))
+    r <- x$worker$run_isolated("read", "read", max_turns = 6L)
+    expect_identical(x$log$keys, "ok")
+    expect_null(x$model$last_params$tools)
+    expect_length(r$usage_records, 3L)
+    expect_identical(r$task_state$status, if (identical(final, isolated_done())) {
+      "completed"
+    } else "blocked")
+  }
+  x <- isolated_reader(list(isolated_batch(), list(text = "partial", finish_reason = "length")))
+  expect_identical(x$worker$run_isolated("read", "read")$decision$reason, "length")
+})
+
+test_that("late notices expire without changing the tool allowlist", {
+  x <- isolated_reader(c(rep(list(isolated_batch()), 3L), list(isolated_done())))
+  r <- x$worker$run_isolated("read", "read", max_turns = 5L, max_tool_calls = 4L)
+  messages <- x$model$last_params$messages
+  expect_match(tail(messages, 1)[[1]]$content, "including this one = 2. Tool starts left = 1")
+  expect_equal(sum(vapply(messages, function(m) grepl("including this one", m$content), TRUE)), 1)
+  expect_length(x$model$last_params$tools, 1L)
+  expect_false(grepl("including this one", as.character(jsonlite::toJSON(r$messages_added))))
+})
