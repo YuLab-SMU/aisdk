@@ -129,6 +129,11 @@ def preflight(folder, cid, signature):
                 digest_plot(check / "plot.png") != plot):
             return None
         (folder / "inspected.png").write_bytes((root / "plot.png").read_bytes())
+        # The analysis policy checks the rendered image against independently
+        # recomputed values. Comparing pixels to a wrong table here can cause
+        # a loop of cosmetic repairs before the calculation ever gets checked.
+        if (folder / "analysis.json").is_file():
+            return dict(table=table)
         feedback = plot_feedback(root / "plot.png", table)
         return dict(feedback=feedback, preview=True) if feedback else dict(table=table)
 
