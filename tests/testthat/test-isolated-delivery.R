@@ -407,3 +407,85 @@ test_that("a planned review protects the full correction pair through artifact c
   expect_identical(bad$result$decision$reason, "checkpoint_error")
   expect_equal(bad$writes, 0L)
 })
+
+test_that("a review outage resumes only its failed request and preserves the correction pair", {
+  run <- function(budget = 8L, failure = delivery_timeout, recover = TRUE) {
+    x <- delivery_worker(list(delivery_action(), delivery_text("Draft."), delivery_text("Done.")))
+    reader <- MockModel$new(list(delivery_text(), failure, function(p) {
+      expect_null(p$tools)
+      expect_identical(p$messages[[1]]$content, "second")
+      delivery_text()
+    }, delivery_text(), delivery_text()))
+    read <- function(ask, prompt) ask(reader, list(list(role = "user", content = prompt)), 250L)
+    valid <- function(text) verify_prose(text, function(s) {
+      c(s1 = if (text == "Done.") "supported" else "cause", coverage = "supported")
+    })
+    policy <- delivery_review(function(ask) {
+      if (!x$writes) return(NULL)
+      if (!is.null(ask)) {
+        read(ask, "first")
+        read(ask, "second")
+      }
+      x$read()
+    }, function(text, ask) {
+      read(ask, "judge")
+      valid(text)
+    }, valid, checkpoint_calls = function() 2L)
+    x$result <- x$run(max_turns = budget, recover = recover, review = policy)
+    x
+  }
+  ok <- run()
+  expect_identical(ok$result$text, "Done.")
+  expect_equal(ok$writes, 1L)
+  expect_length(ok$result$usage_records, 8L)
+  details <- ok$result$task_state$details
+  expect_equal(details$interrupted_call, 3L)
+  expect_equal(details$recovery_call, 4L)
+  expect_equal(details$repair_call, 7L)
+  expect_equal(details$recheck_call, 8L)
+  expect_equal(details$review_calls, 5L)
+  expect_true(details$request_retried)
+  expect_identical(ok$result$usage_records[[3L]]$finish_reason, "error")
+  denied <- function(p) {
+    e <- simpleError("Connection reset")
+    attr(e, "aisdk_no_replay") <- TRUE
+    stop(e)
+  }
+  for (x in list(run(7L), run(failure = denied), run(recover = FALSE))) {
+    expect_identical(x$result$decision$reason, "review_transport")
+    expect_identical(x$result$text, "")
+    expect_null(x$result$task_state$details$recovery_call)
+    expect_length(x$result$usage_records, 3L)
+    expect_equal(x$writes, 1L)
+  }
+  expect_identical(run(failure = function(p) stop("bad payload"))$result$decision$reason,
+                   "checkpoint_error")
+})
+
+test_that("an interrupted judge may retry once but cannot release stale evidence", {
+  run <- function(change = FALSE, fail_again = FALSE) {
+    x <- delivery_worker(list(delivery_text("Answer.")))
+    x$evidence <- "orig"
+    reader <- MockModel$new(list(function(p) {
+      if (change) x$evidence <- "different"
+      delivery_timeout(p)
+    }, if (fail_again) delivery_timeout else delivery_text()))
+    valid <- function(text) verify_prose(text, function(s) c(s1 = "supported", coverage = "supported"))
+    policy <- delivery_review(function(ask) x$read(), function(text, ask) {
+      ask(reader, list(list(role = "user", content = "Review.")), 60L)
+      valid(text)
+    }, valid, checkpoint_calls = function() 0L)
+    x$run(review = policy, max_turns = 5L, recover = TRUE)
+  }
+  ok <- run()
+  expect_identical(ok$text, "Answer.")
+  expect_equal(ok$task_state$details$recovery_call, 3L)
+  changed <- run(TRUE)
+  expect_identical(changed$decision$reason, "checkpoint_changed")
+  expect_identical(changed$text, "")
+  expect_length(changed$usage_records, 2L)
+  twice <- run(fail_again = TRUE)
+  expect_identical(twice$decision$reason, "review_transport")
+  expect_identical(twice$text, "")
+  expect_length(twice$usage_records, 3L)
+})

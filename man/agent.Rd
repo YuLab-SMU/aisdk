@@ -215,8 +215,11 @@ secrets. Missing, invalid or changed evidence blocks publication.}
 
 \item{\code{recover}}{If TRUE, allow one extra attempt at a failed stateless
 model request within the original limits. Only before a tool starts
-or once tools are disabled for reporting. A truncated tool-free
-review can also use this shared retry. No stream, tool action,
+or once tools are disabled for reporting. A truncated or network-
+interrupted tool-free review can also use this shared retry. It
+repeats only that request, preserving protected report calls.
+A persistent review outage blocks with \code{review_transport}.
+No stream, tool action,
 refusal or stateful request is replayed.}
 
 \item{\code{compact_report}}{When TRUE, send just the initial instructions,

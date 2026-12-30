@@ -59,5 +59,9 @@ NULL. Do not include secrets or reviewer output in repair instructions.
 With a checkpoint plan, the task state's \code{details} records
 \code{report_reserve} and, when reached, the 1-based positions \code{draft_call}
 and \code{first_review_call} in the shared model ledger. The latter is absent
-for a purely local verifier. These counters grant no additional calls.
+for a purely local verifier. When applicable, \code{repair_call} and
+\code{recheck_call} locate the revision and its first review. A failed
+network request sets \code{interrupted_call} to the first such position.
+\code{recovery_call} records a retry of that request, if attempted.
+These counters grant no additional calls.
 }

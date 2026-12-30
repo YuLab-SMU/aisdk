@@ -219,8 +219,11 @@ Agent <- R6::R6Class(
     #'   reporting. Includes all review requests in the existing budget.
     #' @param recover If TRUE, allow one extra attempt at a failed stateless
     #'   model request within the original limits. Only before a tool starts
-    #'   or once tools are disabled for reporting. A truncated tool-free
-    #'   review can also use this shared retry. No stream, tool action,
+    #'   or once tools are disabled for reporting. A truncated or network-
+    #'   interrupted tool-free review can also use this shared retry. It
+    #'   repeats only that request, preserving protected report calls.
+    #'   A persistent review outage blocks with `review_transport`.
+    #'   No stream, tool action,
     #'   refusal or stateful request is replayed.
     #' @details A truncated native tool batch never starts. When possible,
     #'   the worker gets one opportunity to issue a smaller request from

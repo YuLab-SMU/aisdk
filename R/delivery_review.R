@@ -78,7 +78,11 @@ verify_prose <- function(text, judge) {
 #' With a checkpoint plan, the task state's `details` records
 #' `report_reserve` and, when reached, the 1-based positions `draft_call`
 #' and `first_review_call` in the shared model ledger. The latter is absent
-#' for a purely local verifier. These counters grant no additional calls.
+#' for a purely local verifier. When applicable, `repair_call` and
+#' `recheck_call` locate the revision and its first review. A failed
+#' network request sets `interrupted_call` to the first such position.
+#' `recovery_call` records a retry of that request, if attempted.
+#' These counters grant no additional calls.
 #' @return A host policy with checkpoint, verify and confirm callbacks.
 #' @export
 delivery_review <- function(checkpoint, verify, confirm, reserve = 1L, instructions = NULL,
@@ -119,7 +123,7 @@ review_work_budget <- function(limits, used) {
 review_request <- function(scope, limits) {
   force(scope)
   force(limits)
-  call <- function(model, messages, max_tokens) {
+  call <- function(model, messages, max_tokens, recovering = FALSE) {
     if (!isTRUE(limits$review_active) || !inherits(model, "LanguageModelV1") ||
         !is.list(messages) || !length(messages) || !is.numeric(max_tokens) ||
         length(max_tokens) != 1L || !is.finite(max_tokens) || max_tokens <= 0 ||
@@ -133,14 +137,34 @@ review_request <- function(scope, limits) {
     if (!is.null(limits$draft_call) && is.null(limits$first_review_call)) {
       limits$first_review_call <- length(scope$records) + 1L
     }
+    if (!is.null(limits$repair_call) && is.null(limits$recheck_call)) {
+      limits$recheck_call <- length(scope$records) + 1L
+    }
     params <- list(messages = messages, temperature = 0, timeout_seconds = remaining,
                    total_timeout_seconds = remaining, max_tokens = min(limits$review_cap, max_tokens))
-    response <- auxiliary_model_call(scope, model, params, "review")
+    before <- length(scope$records)
+    response <- tryCatch(auxiliary_model_call(scope, model, params, "review"),
+                         error = function(e) {
+      # Only a charged, tool-free model request can be resumed. Never
+      # replay the host callback, a policy error or a stateful exchange.
+      if (length(scope$records) != before + 1L || !is_network_error_condition(e)) stop(e)
+      e
+    })
+    if (recovering && length(scope$records) == before + 1L) limits$recovery_call <- before + 1L
+    outage <- inherits(response, "error")
+    if (outage && is.null(limits$interrupted_call)) limits$interrupted_call <- before + 1L
     if (proc.time()[["elapsed"]] >= limits$deadline) isolated_block("timeout")
-    if (isTRUE(limits$recover) && !isTRUE(limits$worker_retried) &&
-        !isTRUE(limits$review_retried) && !length(response$tool_calls) &&
-        isTRUE(response$finish_reason %in% c("length", "max_tokens", "max_output_tokens")) &&
-        length(scope$records) < limits$max_model_calls - (limits$review_floor %||% 0)) {
+    retry <- isTRUE(limits$recover) && !isTRUE(limits$worker_retried) &&
+      !isTRUE(limits$review_retried) && !inherits(model, "OpenAIResponsesLanguageModel") &&
+      length(scope$records) < limits$max_model_calls - (limits$review_floor %||% 0)
+    if (outage) {
+      if (!retry || isTRUE(attr(response, "aisdk_no_replay"))) isolated_block("review_transport")
+      if (!is.null(limits$review_evidence)) isolated_checkpoint(limits, limits$review_evidence)
+      limits$review_retried <- TRUE
+      return(call(model, messages, max_tokens, recovering = TRUE))
+    }
+    if (retry && !length(response$tool_calls) &&
+        isTRUE(response$finish_reason %in% c("length", "max_tokens", "max_output_tokens"))) {
       # No tools, cursor or response fragments are carried across. A new
       # attempt uses the original task plus a fixed brevity request.
       limits$review_retried <- TRUE

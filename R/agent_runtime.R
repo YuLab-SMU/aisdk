@@ -1020,6 +1020,7 @@ run_agent_runtime <- function(model,
               }
               limits$draft_call <- length(scope$records) + 1L
             }
+            limits$review_evidence <- evidence
             limits$review_floor <- if (retried_answer) 0 else 1 + limits$review$reserve
           }
           if (!is.null(limits$review)) {
@@ -1232,8 +1233,17 @@ run_agent_runtime <- function(model,
             result$text <- paste(stream_log$chunks, collapse = "")
           }
         } else {
+          if (planned_review && retried_answer && is.null(limits$repair_call)) {
+            limits$repair_call <- length(scope$records) + 1L
+          }
+          if (isTRUE(limits$worker_retried) && is.null(limits$recovery_call)) {
+            limits$recovery_call <- length(scope$records) + 1L
+          }
           result <- tryCatch(record_model_call(scope, model, params, "main"),
                              error = function(e) {
+            if (!is.null(limits) && is.null(limits$interrupted_call) && is_network_error_condition(e)) {
+              limits$interrupted_call <- length(scope$records)
+            }
             if (!isTRUE(limits$recover) || retried_request || isTRUE(limits$review_retried) || replacing_batch ||
                 inherits(model, "OpenAIResponsesLanguageModel") || isTRUE(use_text_tool_fallback) ||
                 isTRUE(attr(e, "aisdk_no_replay")) || !is_network_error_condition(e) ||
@@ -1788,6 +1798,9 @@ run_agent_runtime <- function(model,
       }, TRUE))
     }
     task_state$details$request_retried <- retried_request || isTRUE(limits$review_retried)
+    for (field in c("interrupted_call", "recovery_call", "repair_call", "recheck_call")) {
+      task_state$details[[field]] <- limits[[field]]
+    }
     task_state$details$pending_work_retry <- retried_pending
     task_state$details$corrected <- retried_answer
   }
