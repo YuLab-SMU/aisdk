@@ -55,30 +55,46 @@ def design():
     return waves
 
 
-def prepare(base, image):
+def prepare(base, image, papers=None):
     raw = base/"inputs"
     raw.mkdir(parents=True)
-    subprocess.run(["Rscript", "--vanilla", HERE/"recovery_data.R", raw], check=True)
-    scripts = {s: sha(HERE/s) for s in FILES}
+    if papers:
+        from papers.design import schedule
+        from papers.questions import TASKS as tasks, oracle as reference
+        from papers.sources import materialize
+        import shutil
+        cli = shutil.which("claude")
+        if not cli:
+            raise FileNotFoundError("Install Claude Code for a three-arm study")
+        version = subprocess.check_output([cli, "--version"], text=True).strip()
+        (base/"cli-version.txt").write_text(version+"\n"+sha(Path(cli))+"\n")
+        waves, seed = schedule(), 104739
+        materialize(papers, raw)
+        files = FILES[2:] + ("papers/design.py", "papers/sources.py", "papers/questions.py",
+                             "papers/check_tables.R", "claude_trial.py")
+    else:
+        subprocess.run(["Rscript", "--vanilla", HERE/"recovery_data.R", raw], check=True)
+        waves, seed, tasks, reference, files = design(), 29101, TASKS, oracle, FILES
+    scripts = {s: sha(HERE/s) for s in files}
     plans = {}
-    for batch, jobs in design().items():
+    for batch, jobs in waves.items():
         wave = base/f"wave{batch}"
         settings = setup(wave, image)
         settings.update(provider="workbuddy", reviewer="kimi-k3.2-flash", caption="glm-5.3-flash")
         dest = wave/"cases"
         dest.mkdir()
         for name in dict.fromkeys(j["name"] for j in jobs):
-            unit, question = TASKS[name]
+            unit, question = tasks[name]
             with (raw/f"{name}.csv").open() as f:
                 reader = csv.DictReader(f)
                 rows = list(reader)
             shuffled = rows.copy()
-            random.Random(29101+list(TASKS).index(name)).shuffle(shuffled)
+            random.Random(seed+list(tasks).index(name)).shuffle(shuffled)
             k = len(rows)//8
-            start = k*((batch-37)//9)
+            start = k*((batch-min(waves))//(len(waves)//2))
             held = shuffled[:start]+shuffled[start+k:]
             for sample, data in [("clean", rows), ("hold", held)]:
-                ans = oracle(name, data)
+                ans = reference(name, data)
                 assert len(ans) >= 2 and min(row[2] for row in ans) > 0, name
                 (dest/f"{name}-{sample}.json").write_text(json.dumps(ans))
             (dest/f"{name}.csv").write_bytes((raw/f"{name}.csv").read_bytes())
@@ -92,7 +108,21 @@ def prepare(base, image):
                     rules=RULES, rubric=RUBRIC, registered=time.time(), scripts=scripts)
         (wave/"plan.json").write_text(json.dumps(plan, indent=2))
         plans[str(batch)] = sha(wave/"plan.json")
-    (base/"registered.json").write_text(json.dumps(dict(plans=plans, workers=WORKERS), indent=2))
+    registry = dict(plans=plans, workers=WORKERS)
+    if papers:
+        subprocess.run(["Rscript", "--vanilla", HERE/"papers/check_tables.R"], cwd=base, check=True)
+        registry.update(sources=sha(raw/"provenance.json"), cli=sha(base/"cli-version.txt"))
+    (base/"registered.json").write_text(json.dumps(registry, indent=2))
+
+
+def registered_design(base):
+    frozen = json.loads((base/"registered.json").read_text())
+    if "cli" not in frozen:
+        return design()
+    from papers.design import schedule
+    assert frozen["sources"] == sha(base/"inputs/provenance.json")
+    assert frozen["cli"] == sha(base/"cli-version.txt")
+    return schedule()
 
 
 def verify(base, batch):
@@ -100,7 +130,7 @@ def verify(base, batch):
     frozen = json.loads((base/"registered.json").read_text())
     assert frozen["workers"] == WORKERS and frozen["plans"][str(batch)] == sha(wave/"plan.json")
     p = json.loads((wave/"plan.json").read_text())
-    assert p["limits"] == LIMITS and p["models"] == MODELS and p["schedule"] == design()[batch]
+    assert p["limits"] == LIMITS and p["models"] == MODELS and p["schedule"] == registered_design(base)[batch]
     assert p["rules"] == RULES and p["rubric"] == RUBRIC
     assert all(sha(wave/f) == h for f,h in p["sha256"].items())
     assert all(sha(HERE/f) == h for f,h in p["scripts"].items())
@@ -126,7 +156,11 @@ def pair(base, job):
 
 
 def execute(base):
-    waves = design()
+    waves = registered_design(base)
+    if any("claude" in j["arms"] for jobs in waves.values() for j in jobs):
+        import shutil
+        if sha(Path(shutil.which("claude"))) != (base/"cli-version.txt").read_text().splitlines()[-1]:
+            raise RuntimeError("Claude Code changed after registration")
     left = Counter({batch:len(jobs) for batch,jobs in waves.items()})
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
         runs = [pool.submit(pair, base, job) for jobs in waves.values() for job in jobs]
@@ -146,14 +180,17 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("base", type=Path)
     parser.add_argument("mode", choices=("prepare","run","grade","verify"))
-    parser.add_argument("--batch", type=int, choices=BATCHES)
+    parser.add_argument("--batch", type=int)
     parser.add_argument("--image")
+    parser.add_argument("--papers", type=Path, help="Prepare a Claude Code study from JATS XML")
     args = parser.parse_args()
     base = args.base.resolve()
+    if args.papers and args.mode != "prepare":
+        parser.error("--papers only applies to preparation")
     if args.mode == "prepare":
         if not args.image:
             parser.error("Supply a local Docker image.")
-        prepare(base, args.image)
+        prepare(base, args.image, args.papers)
     elif args.mode == "run":
         execute(base)
     elif args.mode == "grade":
@@ -162,5 +199,5 @@ if __name__ == "__main__":
         wave, plan = verify(base, args.batch)
         grade(wave, plan, args.batch, wave/f"review-{args.batch}")
     else:
-        for b in BATCHES:
+        for b in registered_design(base):
             verify(base, b)

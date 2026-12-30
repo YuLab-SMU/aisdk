@@ -54,7 +54,12 @@ def trial(base, settings, name, unit, request, key, arm, original, held=None, pr
     (work/'analysis.json').write_text(json.dumps(dict(**settings,unit=unit)))
     with box(settings['image'], 'input.csv',original) as cid:
         if prior: put(cid,'analysis.R',prior)
-        run_driver(work.parent/'trial.R',cid,arm,models[key],work,LIMITS['calls'],LIMITS['output'])
+        if arm=='claude':
+            from claude_trial import run
+            run(cid,models[key],work,LIMITS)
+            (work/'driver.exit').write_text(str(json.loads((work/'trace.json').read_text())['claude']['exit']))
+        else:
+            run_driver(work.parent/'trial.R',cid,arm,models[key],work,LIMITS['calls'],LIMITS['output'])
     if (work/'analysis.R').exists():
         for mode,data in [('clean',original),('hold',held)]:
             if data:

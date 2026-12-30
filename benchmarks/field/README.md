@@ -465,3 +465,58 @@ reviewed candidate and citations index the original reference rows.
 A rejected candidate may have no final answer. The viewer never replays
 commands or requests. Keep the exported file private if the tasks,
 answers or artifacts contain private data.
+
+### Compare three agents on published tables
+
+The CLI used in paired studies is the minimal R loop in `trial.R`.
+A separate option launches the installed Claude Code executable. It
+keeps the Claude Code system prompt and streaming Messages protocol.
+It uses a temporary home, print mode, `--bare`, no built-in tools or saved
+session and only the bench MCP terminal. Terminal commands and plot reads
+run in the same disposable offline container used for the other two arms.
+A loopback proxy allows the registered WorkBuddy model, meters retries
+and counts cache reads and writes. No provider key is passed to the CLI.
+
+This measures the three harnesses with a common worker model. Protocol
+conversion, image representation, caching and startup overhead can differ.
+The result does not measure the Claude model family or an unrestricted
+Claude Code session. Include reviewer usage in the SDK totals and keep
+missing usage separate. Compare all starts as well as matched complete
+ledgers and jointly successful runs.
+
+**Verify an existing study offline.** Use Python 3.10+, Pillow, NumPy,
+lxml, R and jsonlite. The `--papers` option additionally rebuilds the
+projections from local CC BY 4.0 JATS files named `PMC<number>.xml`.
+For a three-way archive without local original articles, use
+`--triplets` in place of `--papers "$XML"`.
+
+```sh
+python3 -B -m unittest test_study test_replay test_papers
+python3 -B verify_study.py "$STUDY" --digest "$FROZEN" --papers "$XML"
+python3 -B replay.py --triplets --study "$STUDY" "$FROZEN" --output triplets.html
+```
+
+Ten papers provide 14 tables. See `papers/sources.py` for the PMCID and
+table anchors. Each numeric record maps back to its original body row.
+Keys preserve identity within an excerpt. These tasks check computations
+on published summaries and cannot re-estimate underlying experimental
+effects. Python and R compute reference values independently. Neither
+solution nor the held-out data enters the worker container.
+
+**Register a new comparison.** Use a fresh output directory, the same
+local image and gateway as above, and an installed Claude Code CLI
+(tested with 2.1.346). Preparation checks all 40 target tables. Keep
+the registration, CLI version and hash, package and driver hashes, and
+rubric before running. Check all 18 routes first.
+
+```sh
+python3 -B recovery_suite.py "$OUT" prepare --image "$IMAGE" --papers "$XML"
+python3 -B recovery_suite.py "$OUT" verify
+```
+
+The separate `run` command above consumes provider quota. It schedules
+40 triplets in waves 77 through 86, at most nine at once. Each job runs
+serially and reverses order on the second pass. The worker may use
+12 model calls including review, 28 tools and 300 seconds. Do not expose
+the key or inspect individual runs before reading the anonymous packets.
+Seal every rating before using `grade --batch` for the ten waves.

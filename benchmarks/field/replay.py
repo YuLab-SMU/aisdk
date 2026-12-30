@@ -42,9 +42,10 @@ def artifact(path):
     return base64.b64encode(raw).decode("ascii")
 
 
-def load_study(source, digest):
-    """Project one pair per planned question and worker, independent of input order."""
-    audit(source, digest)
+def load_study(source, digest, triplets=False):
+    """Project one group per planned question and worker, independent of input order."""
+    audit(source, digest, triplets=triplets)
+    required = ("isolated", "cli", "claude") if triplets else ("isolated", "cli")
     results = source / "results"
     stops = {r["id"]: r["diagnosis"] for r in read_csv(results / "stops.csv")}
     groups = defaultdict(dict)
@@ -72,7 +73,7 @@ def load_study(source, digest):
                 original=read(packet / (case + "-clean.json")),
                 held=read(packet / (case + "-hold.json")),
             )
-        if arm in entry or arm not in ("isolated", "cli"):
+        if arm in entry or arm not in required:
             raise ValueError(f"Duplicate or unknown arm for {label}")
         visible = ("id", "position", "strict", "completed", "reason", "status", "calls", "seconds",
                    "missing", "tokens", "table", "replay", "refresh", "chart", "held_chart", "prose",
@@ -85,7 +86,7 @@ def load_study(source, digest):
             held=artifact(packet / (label + "-held.png")),
             events=project(usage, delivery), commands=tools, claims=audit_rows(delivery),
         )
-    if not all("isolated" in pair and "cli" in pair for pair in groups.values()):
+    if not all(all(k in pair for k in required) for pair in groups.values()):
         raise ValueError("Missing comparison")
     return list(groups.values())
 
@@ -102,12 +103,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--study", nargs=2, action="append", required=True, metavar=("DIR", "SHA256"))
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--triplets", action="store_true", help="Include Claude Code")
     args = parser.parse_args()
-    records = [r for path, sha in args.study for r in load_study(Path(path).resolve(), sha)]
-    ids = [r[arm]["id"] for r in records for arm in ("isolated", "cli")]
+    records = [r for path, sha in args.study for r in load_study(Path(path).resolve(), sha, args.triplets)]
+    ids = [r[arm]["id"] for r in records for arm in ("isolated", "cli", "claude") if arm in r]
     if len(ids) != len(set(ids)):
         raise ValueError("Study IDs must be unique")
     html = render(records)
     with args.output.open("x", encoding="utf-8") as f:
         f.write(html)
-    print(len(records), "pairs saved")
+    print(len(records), "groups saved")

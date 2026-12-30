@@ -30,11 +30,12 @@ def check_split(original, first, second):
     assert dropped <= items
 
 
-def check_bindings(schedule, records):
+def check_bindings(schedule, records, triplets=False):
     """Require a bijection, even if several models share a question."""
+    required = ["claude", "cli", "isolated"] if triplets else ["cli", "isolated"]
     expected = Counter()
     for job in schedule:
-        assert sorted(job["arms"]) == ["cli", "isolated"]
+        assert sorted(job["arms"]) == required
         for arm in job["arms"]:
             expected[json.dumps(job, sort_keys=True), arm] += 1
     actual = Counter((json.dumps(row["job"], sort_keys=True), row["arm"]) for row in records)
@@ -46,6 +47,9 @@ def check_usage(requests, provider, worker, reviewers, arm, limit):
     for item in requests:
         role = item["role"]
         assert role == "worker" or (role == "review" and arm == "isolated")
+        if arm == "claude":
+            assert item["requested"] == f"{provider}/{worker}"
+            assert set(item["tools"]) <= {"mcp__bench__terminal", "EndConversation", "ToolSearch"}
         allowed = [worker] if role == "worker" else reviewers
         if item.get("returned_model") or not item.get("error_class"):
             assert item.get("returned_model") in [f"{provider}/{name}" for name in allowed]
@@ -105,11 +109,13 @@ def check_packet(wave, review, keys):
                 assert sha(shown) == sha(folder / "plot.png")
 
 
-def audit(source, digest=None):
+def audit(source, digest=None, *, triplets=False):
     frozen = read(source / "freeze.json")
     if digest:
         assert sha(source / "freeze.json") == digest
     files_match(source, {k: frozen["sha256"][k] for k in ("registered.json", "protocol.txt")})
+    if triplets:
+        files_match(source, {"cli-version.txt": frozen["sha256"]["cli-version.txt"]})
     locked = read(source / "ratings-sha.json")
     files_match(source, locked)
     registry = read(source / "registered.json")
@@ -132,7 +138,7 @@ def audit(source, digest=None):
         files_match(wave, plan["sha256"])
         files_match(source / "field", plan["scripts"])
         keys = read(review / "key.json")
-        check_bindings(plan["schedule"], keys.values())
+        check_bindings(plan["schedule"], keys.values(), triplets)
         settings = plan["settings"]
         reviewers = [settings[k] for k in ("reviewer", "caption")]
         assert settings["provider"] == "workbuddy"
@@ -159,6 +165,13 @@ def audit(source, digest=None):
                     cases / f"{name}.txt"
                 ).read_text().strip()
                 assert len(read(loc / "commands.json", [])) <= LIMITS["tools"]
+                if arm == "claude":
+                    trace = read(loc / "trace.json")
+                    assert trace["requests"] == read(loc / "usage.json")
+                    if trace["status"] == "completed":
+                        cli = trace["claude"]
+                        assert cli["exit"] == 0 and cli["subtype"] == "success"
+                        assert trace["requests"][-1]["reason"] == "stop"
                 check_usage(
                     read(loc / "usage.json"),
                     settings["provider"],
@@ -193,7 +206,8 @@ def audit(source, digest=None):
     for row in saved:
         score = results[row["id"]]
         assert all(row[k] == v for k, v in score.items()), row["id"]
-    print(len(samples), "tasks,", len(results) // 2, "pairs,", len(results), "trials verified")
+    size, label = (3, "triplets,") if triplets else (2, "pairs,")
+    print(len(samples), "tasks,", len(results) // size, label, len(results), "trials verified")
     return samples
 
 
@@ -203,9 +217,18 @@ if __name__ == "__main__":
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("archive", type=Path, help="Extracted study directory")
     args.add_argument("--digest", help="Recorded SHA-256 of freeze.json")
-    args.add_argument("--workshop", type=Path, help="Optional Intro-to-DGE-master/data folder")
+    mode = args.add_mutually_exclusive_group()
+    mode.add_argument("--papers", type=Path, help="Rebuild article triplets using local JATS XML")
+    mode.add_argument("--triplets", action="store_true", help="Require Claude Code on every task")
+    mode.add_argument("--workshop", type=Path, help="Optional Intro-to-DGE-master/data folder")
     opts = args.parse_args()
-    samples = audit(opts.archive.resolve(), opts.digest)
+    samples = audit(
+        opts.archive.resolve(), opts.digest, triplets=bool(opts.triplets or opts.papers)
+    )
+    if opts.papers:
+        from papers.verify import check_papers
+
+        check_papers(opts.papers, opts.archive.resolve(), samples)
     if opts.workshop:
         from workshop.verify import check_workshop
 

@@ -101,7 +101,7 @@ def grade(base, plan, batch, prefix):
                 assert r['returned_model'] in [provider+'/'+m for m in expected[r['role']]]
         for r in known:
             assert r['tokens']==r['prompt']+r['output'] and r.get('returned_model')
-        assert len(usage)<=plan['limits']['calls'] and (arm!='cli' or all(r['role']=='worker' for r in usage))
+        assert len(usage)<=plan['limits']['calls'] and (arm=='isolated' or all(r['role']=='worker' for r in usage))
         ref = read(base/'cases'/f'{name}-clean.json')
         raw = inspect(root,ref)
         clean = inspect(root/'clean',ref)

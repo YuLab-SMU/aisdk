@@ -211,7 +211,8 @@ isolated <- function() {
     }
     policy <- aisdk.evidence::analysis_review(
       function() read.csv(file.path(path, "visible.csv")), task, artifacts, reviewer,
-      aisdk.evidence::docker_reference(config$image), config$unit, caption = caption, probe = TRUE)
+      aisdk.evidence::docker_reference(config$image), config$unit, caption = caption, probe = TRUE,
+      group = if ("group" %in% names(read.csv(file.path(path, "visible.csv"), nrows=0))) "group" else NULL)
     checkpoint <- policy$checkpoint
     policy$checkpoint <- function(ask) {
       value <- checkpoint(ask)
