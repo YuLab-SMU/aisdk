@@ -130,3 +130,16 @@ test_that("coverage feedback asks for the omitted content without inventing any"
   expect_match(note, "add the omitted part")
   expect_match(note, "A.", fixed = TRUE)
 })
+
+test_that("a ready checkpoint cannot start drafting against the correction reserve", {
+  m <- MockModel$new(list(list(text = "never", finish_reason = "stop")))
+  a <- create_agent("writer", "Report", model = m)
+  p <- delivery_review(function(ask) "ready", identity, identity,
+                       checkpoint_calls = function() 0L)
+  out <- a$run_isolated("go", review = p, max_turns = 3L)
+  expect_identical(out$decision$reason, "review_budget")
+  expect_identical(out$text, "")
+  expect_length(out$usage_records, 0L)
+  expect_length(m$responses, 1L)
+  expect_null(out$task_state$details$draft_call)
+})

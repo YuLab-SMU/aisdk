@@ -1014,7 +1014,12 @@ run_agent_runtime <- function(model,
           if (planned_review) limits$review_floor <- 2 * (1 + limits$review$reserve)
           evidence <- isolated_checkpoint(limits, evidence)
           if (planned_review && !is.null(evidence) && !is.list(evidence)) {
-            if (is.null(limits$draft_call)) limits$draft_call <- length(scope$records) + 1L
+            if (is.null(limits$draft_call)) {
+              if (limits$max_model_calls - length(scope$records) < limits$review_floor) {
+                isolated_block("review_budget")
+              }
+              limits$draft_call <- length(scope$records) + 1L
+            }
             limits$review_floor <- if (retried_answer) 0 else 1 + limits$review$reserve
           }
           if (!is.null(limits$review)) {
