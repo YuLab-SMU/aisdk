@@ -1011,7 +1011,7 @@ run_agent_runtime <- function(model,
         }
         feedback <- NULL
         if (is.function(limits$checkpoint)) {
-          if (planned_review) limits$review_floor <- 2 * (1 + limits$review$reserve)
+          if (planned_review) limits$review_floor <- review_report_reserve(limits)
           evidence <- isolated_checkpoint(limits, evidence)
           if (planned_review && !is.null(evidence) && !is.list(evidence)) {
             if (is.null(limits$draft_call)) {
@@ -1021,7 +1021,9 @@ run_agent_runtime <- function(model,
               limits$draft_call <- length(scope$records) + 1L
             }
             limits$review_evidence <- evidence
-            limits$review_floor <- if (retried_answer) 0 else 1 + limits$review$reserve
+            limits$review_floor <- if (retried_answer || isTRUE(limits$artifact_repair)) {
+              0
+            } else 1 + limits$review$reserve
           }
           if (!is.null(limits$review)) {
             turns_left <- min(turns_left, limits$max_model_calls - length(scope$records) -
@@ -1083,7 +1085,7 @@ run_agent_runtime <- function(model,
           )
           request$messages <- c(messages, list(list(role = "user", content = note)))
         } else if (planned_review) {
-          note <- review_work_budget(limits, length(scope$records))
+          note <- review_work_budget(limits, length(scope$records), feedback)
           request$messages <- c(messages, list(list(role = "user", content = note)))
         } else if (isTRUE(limits$reserve_final_turn) && length(tools) &&
                    (!isTRUE(limits$automatic) || turns_left <= 1L || tools_left == 0L)) {
@@ -1789,7 +1791,8 @@ run_agent_runtime <- function(model,
     task_state$details$claim_audit <- limits$claim_audit
     if (!is.null(limits$review)) {
       if (planned_review) {
-        task_state$details$report_reserve <- 2 * (1 + limits$review$reserve)
+        task_state$details$report_reserve <- review_report_reserve(limits)
+        if (isTRUE(limits$artifact_repair)) task_state$details$artifact_repair <- TRUE
         task_state$details$draft_call <- limits$draft_call
         task_state$details$first_review_call <- limits$first_review_call
       }

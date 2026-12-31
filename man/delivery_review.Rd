@@ -37,7 +37,11 @@ It must be a nonempty string of at most 1024 characters.}
 the number of requests still needed to check the next set of artifacts.
 Return a nonnegative integer, decreasing the estimate as work is cached.
 Enables a protected budget for two report attempts, each with one writer
-and \code{reserve} verifier calls. Unused calls are never made just to fill
+and \code{reserve} verifier calls. If a checkpoint returns actionable
+feedback and a correction would otherwise be impossible, the second
+pair may fund one last artifact correction. The estimate must still
+leave room for every checkpoint call, a writer and final verification.
+No failed verification can release an answer. Unused calls do not fill
 the budget. Without this plan only final verification is reserved.}
 }
 \value{

@@ -489,3 +489,47 @@ test_that("an interrupted judge may retry once but cannot release stale evidence
   expect_identical(twice$text, "")
   expect_length(twice$usage_records, 3L)
 })
+
+test_that("one artifact correction can use the optional rewrite without skipping final review", {
+  attempt <- function(budget, pass = TRUE, repaired = TRUE) {
+    x <- delivery_worker(list(delivery_action("first"), delivery_action("repair"),
+                              delivery_text("Candidate.")))
+    reader <- MockModel$new(rep(list(delivery_text("checked")), 5L))
+    inspect <- function(ask) ask(reader, list(list(role = "user", content = "check")), 100L)
+    policy <- delivery_review(function(ask) {
+      if (!x$writes) return(NULL)
+      if (!is.null(ask)) {
+        inspect(ask)
+        inspect(ask)
+      }
+      if (x$writes == 1L || !repaired) return(list(feedback = "Correct the artifact."))
+      x$read()
+    }, function(text, ask) {
+      inspect(ask)
+      x$verdict <- verify_prose(text, function(s) {
+        c(s1 = if (pass) "supported" else "value", coverage = "supported")
+      })
+      x$verdict
+    }, function(text) x$verdict, checkpoint_calls = function() 2L)
+    x$out <- x$run(max_turns = budget, review = policy)
+    x
+  }
+  short <- attempt(7L)
+  expect_identical(short$out$decision$reason, "checkpoint_budget")
+  expect_equal(short$writes, 1L)
+  x <- attempt(8L)
+  expect_identical(x$out$text, "Candidate.")
+  expect_equal(x$writes, 2L)
+  expect_length(x$out$usage_records, 8L)
+  expect_null(x$requests[[3]]$tools)
+  expect_equal(x$out$task_state$details$report_reserve, 2L)
+  expect_equal(x$out$task_state$details$first_review_call, 8L)
+  rejected <- attempt(8L, pass = FALSE)
+  expect_identical(rejected$out$text, "")
+  expect_length(rejected$out$usage_records, 8L)
+  expect_false(rejected$out$task_state$can_finalize)
+  broken <- attempt(8L, repaired = FALSE)
+  expect_identical(broken$out$text, "")
+  expect_equal(broken$writes, 2L)
+  expect_false(broken$out$task_state$can_finalize)
+})

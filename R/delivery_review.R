@@ -67,7 +67,11 @@ verify_prose <- function(text, judge) {
 #'   the number of requests still needed to check the next set of artifacts.
 #'   Return a nonnegative integer, decreasing the estimate as work is cached.
 #'   Enables a protected budget for two report attempts, each with one writer
-#'   and `reserve` verifier calls. Unused calls are never made just to fill
+#'   and `reserve` verifier calls. If a checkpoint returns actionable
+#'   feedback and a correction would otherwise be impossible, the second
+#'   pair may fund one last artifact correction. The estimate must still
+#'   leave room for every checkpoint call, a writer and final verification.
+#'   No failed verification can release an answer. Unused calls do not fill
 #'   the budget. Without this plan only final verification is reserved.
 #' @details `ask(model, messages, max_tokens)` makes one tool-free model
 #'   request in a fresh context. Supply a language model object, a list of
@@ -102,17 +106,35 @@ delivery_review <- function(checkpoint, verify, confirm, reserve = 1L, instructi
                  checkpoint_calls = checkpoint_calls, reserve = as.integer(reserve)), class = "aisdk_delivery_review")
 }
 
+review_report_reserve <- function(limits) {
+  pairs <- if (isTRUE(limits$artifact_repair)) 1 else 2
+  pairs * (1 + limits$review$reserve)
+}
+
 # Keep the closing allowance out of both checkpoint model calls and tool turns.
 # Estimates affect scheduling only. The usage ledger always enforces the cap.
-review_work_budget <- function(limits, used) {
+review_work_budget <- function(limits, used, feedback = NULL) {
+  if (isTRUE(limits$artifact_repair)) isolated_block("checkpoint_budget")
   estimate <- tryCatch(limits$review$checkpoint_calls(), error = function(e) NULL)
   if (!is.numeric(estimate) || length(estimate) != 1L || !is.finite(estimate) ||
       estimate < 0 || estimate > .Machine$integer.max || estimate != floor(estimate)) {
     isolated_block("checkpoint_error")
   }
-  protected <- 2 * (1 + limits$review$reserve)
+  protected <- review_report_reserve(limits)
   left <- limits$max_model_calls - used - protected - estimate
-  if (left < 1) isolated_block("checkpoint_budget")
+  if (left < 1) {
+    # A known artifact defect makes a second draft useless unless the
+    # defect is repaired. No general extension for pending work, outages
+    # or unestimated reviewer requests. Keep one entire verified pair.
+    pair <- 1 + limits$review$reserve
+    if (is.null(feedback) || left + pair < 1) isolated_block("checkpoint_budget")
+    limits$artifact_repair <- TRUE
+    return(sprintf(paste(
+      "One artifact correction remains. Fix the reported issue and rerun now.",
+      "The host reserves %d checks and %d calls for writing and verification.",
+      "No further artifact edits are available."
+    ), estimate, pair))
+  }
   sprintf(paste(
     "Artifact turns remaining including this one: %d. The host has set aside %d checks",
     "and %d calls for writing, review, repair and recheck. Finish edits AND run them",
