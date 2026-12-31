@@ -558,3 +558,14 @@ explicit errors, silent numerical mismatches and unavailable scripts.
 A missing result alone cannot prove a useful refusal. Plot geometry
 is a separate diagnostic. These altered inputs are controls, never
 additional observations, blind trials or evidence of a biological effect.
+
+### Incomplete artifact checks
+
+Run `python3 -B verify_partial.py IMAGE` with the local trial image to exercise
+the R preflight inside disposable offline containers. No model is called.
+A nonempty script plus only one output now produces feedback naming the
+missing or empty file. No table or chart is approved at that point. An
+absent script, a changed input digest, and unsafe paths cannot trigger this
+feedback. For planned reviews this lets the host offer a bounded correction
+if the remaining budget still covers rechecking and a verified answer.
+The archived study keeps its original driver and scores.

@@ -2,18 +2,31 @@
 # Never source a worker script or read encoded R objects from the sandbox.
 delivery_snapshot <- function() {
   if (!length(log$actions)) return(NULL)
+  # A failed run may leave a script and only one output. Report the
+  # missing file without passing any partial result to the verifier.
   probe <- paste(
-    'for f in input.csv analysis.R result.csv plot.png; do',
-    'test -s "$f" && test -f "$f" && test ! -L "$f" &&',
-    'test "$(stat -c%s "$f")" -le 16000000 || exit 1; done;',
-    'sha256sum input.csv analysis.R result.csv plot.png'
+    'missing=""; for f in input.csv analysis.R result.csv plot.png; do',
+    'test ! -L "$f" || exit 1;',
+    'if test -e "$f"; then',
+    'test -f "$f" && test "$(stat -c%s "$f")" -le 16000000 || exit 1; fi;',
+    'if ! test -s "$f"; then',
+    'case "$f" in input.csv|analysis.R) exit 1;; esac;',
+    'test -z "$missing" || exit 1; missing="$f"; fi; done;',
+    'if test -n "$missing"; then sha256sum input.csv; echo "$missing";',
+    'else sha256sum input.csv analysis.R result.csv plot.png; fi'
   )
   out <- processx::run("docker", c("exec", id, "timeout", "4", "bash", "-ec", probe),
                        error_on_status = FALSE, timeout = 7000)
   if (out$status != 0) return(NULL)
-  hashes <- substr(strsplit(trimws(out$stdout), "\n")[[1]], 1L, 64L)
-  if (length(hashes) != 4L || !all(grepl("^[0-9a-f]{64}$", hashes)) ||
-      hashes[1] != readLines(file.path(path, "input.sha256"), warn = FALSE)) return(NULL)
+  lines <- strsplit(trimws(out$stdout), "\n")[[1L]]
+  hashes <- substr(lines, 1L, 64L)
+  source_hash <- readLines(file.path(path, "input.sha256"), warn = FALSE)
+  if (!length(lines) || !identical(hashes[1L], source_hash)) return(NULL)
+  if (length(lines) == 2L && lines[2L] %in% c("result.csv", "plot.png")) {
+    return(list(feedback = paste(lines[2L], "is missing or empty. Fix and rerun analysis.R",
+                                 "to regenerate both files in the project directory.")))
+  }
+  if (length(hashes) != 4L || !all(grepl("^[0-9a-f]{64}$", hashes))) return(NULL)
   if (!identical(hashes, log$signature)) {
     checker <- file.path(dirname(path), "delivery_gate.py")
     stopifnot(file.exists(checker))
