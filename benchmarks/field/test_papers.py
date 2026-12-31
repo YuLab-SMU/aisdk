@@ -111,3 +111,52 @@ class PaperTest(unittest.TestCase):
         rec = data(group=[1, 1, 1, 1, 2, 2], term=[10, 11, 12, 13, 10, 10], hits=[1, 2, 3, 4, 5, 6])
         self.assertEqual(oracle("turnover", rec), [[1, 4, 10]])
         self.assertEqual(oracle("leading", data(genes=["1|2|2", "2"], size=[2, 4])), [[1, 2, 50]])
+
+    def test_publication_and_column_order_are_part_of_the_contract(self):
+        from lxml.etree import fromstring
+        from papers.sources import require_table
+
+        example = """<article>
+        <article-meta><article-id pub-id-type="pmcid">PMC10449487</article-id></article-meta>
+        <table-wrap id="T3"><table><thead><tr>
+        <th>GSEA pathway</th><th>FDR</th><th>NES</th><th>Cell type</th>
+        </tr></thead></table></table-wrap></article>"""
+        table = require_table(fromstring(example), "celltype", "T3")
+        self.assertEqual(table.get("id"), "T3")
+        for altered in (
+            example.replace("PMC10449487", "PMC10001"),
+            example.replace('id="T3"', 'id="T2"'),
+            example.replace("FDR</th><th>NES", "NES</th><th>FDR"),
+            example.replace("Cell type", "Sample"),
+        ):
+            with self.assertRaises(ValueError):
+                require_table(fromstring(altered), "celltype", "T3")
+
+    def test_recode_and_row_repetition_exercise_distinct_properties(self):
+        from papers.probe import variants
+        from papers.questions import oracle
+
+        rows = [
+            dict(group="1", term="1", genes="1|2", size="4"),
+            dict(group="1", term="2", genes="2", size="2"),
+        ]
+        frozen = [r.copy() for r in rows]
+        v = variants("leading", rows)
+        self.assertEqual(rows, frozen)
+        self.assertNotEqual(v["recode"][0]["term"], "2")
+        self.assertEqual(list(v["recode"][0]), list(reversed(rows[0])))
+        self.assertEqual(v["recode"][0]["genes"], v["recode"][1]["genes"].split("|")[0])
+        for which in ("recode", "sensitivity"):
+            self.assertEqual(oracle("leading", v[which]), [[1, 2, 50]])
+        self.assertEqual(sum(len(r["genes"].split("|")) for r in v["sensitivity"]), 4)
+        self.assertTrue(all("group" not in r for r in v["missing"]))
+        self.assertIsNone(variants("reuse", rows)["missing"])
+
+    def test_sign_changes_expose_absolute_score_shortcut(self):
+        from papers.probe import variants
+        from papers.questions import oracle
+
+        rows = [dict(group="1", term=str(t), nes="2", adjusted="0.01") for t in [1, 2]]
+        v = variants("signed", rows)
+        self.assertEqual(oracle("signed", v["recode"]), [[1, 2, 0]])
+        self.assertEqual(oracle("signed", v["sensitivity"]), [[1, 2, 2]])

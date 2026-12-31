@@ -44,7 +44,16 @@ save_usage <- function() {
   publish_json(entries, "usage.json")
 }
 analysis_mode <- file.exists(file.path(path, "analysis.json"))
-if (analysis_mode) config <- jsonlite::read_json(file.path(path, "analysis.json"))
+if (analysis_mode) {
+  config <- jsonlite::read_json(file.path(path, "analysis.json"))
+  # Group construction is part of the registered task, never a fallback
+  # triggered by the accidental loss of a column in the observed input.
+  group_key <- if (isTRUE(config$derived_groups)) NULL else "group"
+  if (!is.null(group_key) &&
+      !group_key %in% names(read.csv(file.path(path, "visible.csv"), nrows = 0))) {
+    stop("Missing registered grouping column")
+  }
+}
 delivery <- file.exists(file.path(path, "delivery.json"))
 if (delivery) source(file.path(dirname(path), "delivery.R"), local = TRUE)
 claims <- file.exists(file.path(path, "claims.txt"))
@@ -212,7 +221,7 @@ isolated <- function() {
     policy <- aisdk.evidence::analysis_review(
       function() read.csv(file.path(path, "visible.csv")), task, artifacts, reviewer,
       aisdk.evidence::docker_reference(config$image), config$unit, caption = caption, probe = TRUE,
-      group = if ("group" %in% names(read.csv(file.path(path, "visible.csv"), nrows=0))) "group" else NULL)
+      group = group_key)
     checkpoint <- policy$checkpoint
     policy$checkpoint <- function(ask) {
       value <- checkpoint(ask)

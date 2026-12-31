@@ -58,6 +58,19 @@ compute <- function(key, d) {
     c(z$group[1],n,v)
   }))
 }
+if (identical(commandArgs(TRUE), "probes")) {
+  targets <- Sys.glob("*-*.json")
+  stopifnot(length(targets) == 20L)
+  for (f in targets) {
+    key <- sub("-.*$", "", f)
+    out <- compute(key, read.csv(sub("json$", "csv", f)))
+    wanted <- jsonlite::fromJSON(f)
+    stopifnot(identical(dim(out), dim(wanted)), all(out[, 1:2] == wanted[, 1:2]),
+              max(abs(out[, 3] - wanted[, 3])) < 1e-8)
+    cat(f, nrow(out), "OK\n")
+  }
+  quit(status = 0L)
+}
 n <- 0
 for (d in Sys.glob("wave*/cases")) {
   for (f in Sys.glob(file.path(d,"*-clean.json"))) {

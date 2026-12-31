@@ -21,6 +21,37 @@ def text(n):
     return " ".join("".join(n.itertext()).split()) if n is not None else ""
 
 
+# The selected XML versions are positional. The two header rows in the
+# signed table, empty stub headings and footnote markers are significant.
+HEADERS = {
+    "ratios": ["Cluster|ONTOLOGY|ID|Description|GeneRatio|BgRatio|p. adjust|Count"],
+    "penalty": ["ID|setSize|NES|pvalue|FDR"],
+    "symmetry": ["|ID|Description|NES|p.adjust"],
+    "turnover": ["|Pathway ID|Pathway description|Adjusted p|Gene count"],
+    "leading": ["Pathway|Set Size|NES|P-value|P-adjust|Q-value|Core Gene Names"],
+    "periods": ["Time-perioda|Term|Number of unique genesb|Total number of genesc|P-value|FDR"],
+    "celltype": ["GSEA pathway|FDR|NES|Cell type"],
+    "background": ["ONTOLOGY|Description|GeneRatio|BgRatio|p.adjust"],
+    "reuse": ["ID|Description|P value|FDR|Gene ID|Gene count"],
+    "signed": ["GO:", "ONTOLOGY|ID|Description|NES|p‐value|p adjust"],
+}
+
+
+def require_table(doc, case, key):
+    pmc, tables = ids[case]
+    article = doc.findall('.//article-meta/article-id[@pub-id-type="pmcid"]')
+    if len(article) != 1 or text(article[0]) != f"PMC{pmc}" or key not in tables:
+        raise ValueError(f"Wrong paper or table for {case}/{key}")
+    matches = doc.findall('.//table-wrap[@id="' + key + '"]')
+    if len(matches) != 1:
+        raise ValueError(f"Expected a single table for {case}/{key}")
+    table = matches[0]
+    headings = [[text(c) for c in r] for r in table.findall(".//thead/tr")]
+    if headings != [row.split("|") for row in HEADERS[case]]:
+        raise ValueError(f"Unexpected columns for {case}/{key}: {headings}")
+    return table
+
+
 def materialize(folder, out):
     manifest = {}
     for case, (pmc, table_ids) in ids.items():
@@ -62,7 +93,7 @@ def materialize(folder, out):
             return "|".join(str(symbols.setdefault(k, len(symbols) + 1)) for k in keys)
 
         for num, key in enumerate(table_ids, 1):
-            tab = doc.find('.//table-wrap[@id="' + key + '"]')
+            tab = require_table(doc, case, key)
             rows = tab.findall(".//tbody/tr")
             meta["tables"].append(dict(id=key, label=text(tab.find("label")), total=len(rows)))
             grp = None

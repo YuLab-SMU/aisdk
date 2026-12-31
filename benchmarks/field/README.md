@@ -520,3 +520,41 @@ serially and reverses order on the second pass. The worker may use
 12 model calls including review, 28 tools and 300 seconds. Do not expose
 the key or inspect individual runs before reading the anonymous packets.
 Seal every rating before using `grade --batch` for the ten waves.
+
+### Auditing the process behind a correct table
+
+Check one publication at a time. For example, inspect the comparison
+labels, leading-edge membership and repeated-member control from the
+four tables of PMC12416748 with the command below. The other nine names
+are listed by the command's `--help` option.
+
+```sh
+PAPER_XML="$XML" python3 -B -m papers.article leading
+```
+
+Read the methods, table body and notes together. The original XML can
+contain inconsistent captions (see PMC10782912, TB2 and TB3). The
+projection checks the publication, table ID and exact header order
+before interpreting positional fields. The study verifier also checks
+the XML digest. The driver requires a group column by default. A task
+that constructs its own groups must register `derived_groups: true`
+in its settings. Missing input never selects that mode.
+
+**Optional post-study checks.** Verify the study first. The next
+command runs untrusted submissions in fresh offline Docker containers.
+Supply a trusted local image ID and a new output path outside the
+extracted study. It uses no model. Keep the original scores sealed.
+
+```sh
+python3 -B -m papers.probe "$STUDY" "$PROBES" --digest "$FROZEN" --image "$IMAGE"
+```
+
+Inspect `probes.csv` and the saved outputs. Reversing rows and columns
+while renaming identifiers tests input dependence. The second check
+targets a different computation in each paper. R and Python independently
+compute the expected values. The third removes a required grouping
+field where the groups cannot be recovered directly. Distinguish
+explicit errors, silent numerical mismatches and unavailable scripts.
+A missing result alone cannot prove a useful refusal. Plot geometry
+is a separate diagnostic. These altered inputs are controls, never
+additional observations, blind trials or evidence of a biological effect.
