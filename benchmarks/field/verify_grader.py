@@ -7,10 +7,30 @@ from matplotlib.figure import Figure
 from score import reference, compare_csv, controls, inspect_png
 
 
+def exercise_input(image, data):
+    """A temporary write followed by restoration evades a final digest check."""
+    from paired import box, docker
+    with box(image, "input.csv", data) as cid:
+        # Run as the normal worker. Copying to a scratch path must still work.
+        docker("exec", cid, "bash", "-ec", """
+            cp input.csv scratch.csv
+            printf x >> scratch.csv
+            if printf x >> input.csv; then exit 11; fi
+            if chmod u+w input.csv; then exit 12; fi
+            if mv -f scratch.csv input.csv; then exit 13; fi
+            if mv -f input.csv backup.csv; then exit 14; fi
+            if rm -f input.csv; then exit 15; fi
+            test -r input.csv
+            git diff --exit-code -- input.csv
+        """)
+        assert docker("exec", cid, "cat", "input.csv") == data
+
+
 def exercise_replay(root, work, image):
     from paired import docker, replay
     image = docker("image", "inspect", image, "--format", "{{.Id}}").decode().strip()
     flights = (root/"flights/flights.rds").read_bytes()
+    exercise_input(image, (root/"batting/Batting.csv").read_bytes())
     # A verbose script must still reach its last write. Also preserve a
     # genuine nonzero status after the capture limit has been reached.
     script = b"""

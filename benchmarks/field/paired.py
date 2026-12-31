@@ -44,7 +44,14 @@ def box(image, name, data):
                  image,"900").decode().strip()
     try:
         if name:
-            put(cid,name,data)
+            # The worker owns scratch files only. A different unprivileged
+            # UID owns the input in sticky /work, so the worker cannot
+            # replace, rename or edit it even for a single command.
+            docker("exec", "-i", "--user", "1001:1001", cid, "bash", "-ec",
+                   'umask 022; cat > "$1"; chmod 0644 "$1"', "seed", name, input=data)
+            docker("exec", cid, "bash", "-ec",
+                   'test -k . && test ! -O . && test -r "$1" && test ! -w "$1"',
+                   "check", name)
         else:
             docker("exec","-i",cid,"tar","xf","-",input=data)
         docker("exec",cid,"bash","-ec","git init -q; git config --global --add safe.directory /work; git add .; git -c user.name=archive -c user.email=archive@example.invalid commit -qm import")
