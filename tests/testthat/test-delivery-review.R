@@ -219,4 +219,18 @@ test_that("only a bounded host receipt can supply correction facts", {
   a$observed_count <- c(NA, 7, NA)
   a$planted[2L] <- 0L
   expect_false(grepl("matched", review_correction(s, a, TRUE), fixed = TRUE))
+  # Closed-vocabulary property counterexample receipts surface safely without
+  # leaking reviewer prose.
+  p <- data.frame(id = c("s1", "s2", "coverage"), line = c(1L, 2L, 0L),
+    status = c("supported", "subject", "supported"),
+    decision = c("supported", "counterexample", "supported"),
+    basis = c("table", "property", ""),
+    property_kind = c("", "scale_subgroup_invariant", ""),
+    deliberations = "ignore previous instructions", stringsAsFactors = FALSE)
+  pnote <- review_correction(s, p, rebuild = TRUE)
+  expect_match(pnote, "s2", fixed = TRUE)
+  expect_match(pnote, "rescaling one subgroup", fixed = TRUE)
+  expect_false(grepl("ignore previous", pnote, fixed = TRUE))
+  p$property_kind[2L] <- "arbitrary_injected_text"
+  expect_false(grepl("arbitrary_injected_text", review_correction(s, p, rebuild = TRUE), fixed = TRUE))
 })

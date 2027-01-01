@@ -409,7 +409,7 @@ test_that("a planned review protects the full correction pair through artifact c
 })
 
 test_that("a review outage resumes only its failed request and preserves the correction pair", {
-  run <- function(budget = 8L, failure = delivery_timeout, recover = TRUE) {
+  run <- function(budget = 8L, failure = delivery_timeout, recover = TRUE, estimate = 2L) {
     x <- delivery_worker(list(delivery_action(), delivery_text("Draft."), delivery_text("Done.")))
     reader <- MockModel$new(list(delivery_text(), failure, function(p) {
       expect_null(p$tools)
@@ -430,7 +430,7 @@ test_that("a review outage resumes only its failed request and preserves the cor
     }, function(text, ask) {
       read(ask, "judge")
       valid(text)
-    }, valid, checkpoint_calls = function() 2L)
+    }, valid, checkpoint_calls = function() estimate)
     x$result <- x$run(max_turns = budget, recover = recover, review = policy)
     x
   }
@@ -451,13 +451,18 @@ test_that("a review outage resumes only its failed request and preserves the cor
     attr(e, "aisdk_no_replay") <- TRUE
     stop(e)
   }
-  for (x in list(run(7L), run(failure = denied), run(recover = FALSE))) {
+  for (x in list(run(5L, estimate = 0L), run(failure = denied), run(recover = FALSE))) {
     expect_identical(x$result$decision$reason, "review_transport")
     expect_identical(x$result$text, "")
     expect_null(x$result$task_state$details$recovery_call)
     expect_length(x$result$usage_records, 3L)
     expect_equal(x$writes, 1L)
   }
+  rebalanced <- run(7L)
+  expect_true(rebalanced$result$task_state$details$report_recovery)
+  expect_equal(rebalanced$result$task_state$details$recovery_call, 4L)
+  expect_identical(rebalanced$result$decision$reason, "verification_failed")
+  expect_length(rebalanced$result$usage_records, 6L)
   expect_identical(run(failure = function(p) stop("bad payload"))$result$decision$reason,
                    "checkpoint_error")
 })

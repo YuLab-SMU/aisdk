@@ -137,10 +137,12 @@ review_time <- function(limits, remaining, writer = FALSE, closing = FALSE) {
       !is.finite(remaining)) return(remaining)
   later <- if (writer && closing) limits$review$reserve else limits$review_floor %||% 0L
   if (!closing && writer) later <- later + 1L
-  if (later <= 0L) return(remaining)
+  if (later <= 0L) return(if (!writer) min(remaining, 60) else remaining)
   # Never promise more than half of the remaining time to future calls.
-  # Cap the per-call holdback for long-lived jobs.
-  remaining - min(remaining / 2, 12 * later)
+  # Cap the per-call holdback for long-lived jobs, and bound single
+  # tool-free review calls so hung sockets fail fast and recover cleanly.
+  budget <- remaining - min(remaining / 2, 12 * later)
+  if (!writer) min(budget, 60) else budget
 }
 
 review_report_reserve <- function(limits) {
@@ -233,6 +235,13 @@ review_request <- function(scope, limits) {
       !isTRUE(limits$review_retried) && !inherits(model, "OpenAIResponsesLanguageModel") &&
       length(scope$records) < limits$max_model_calls - (limits$review_floor %||% 0)
     if (outage) {
+      if (isTRUE(limits$recover) && !retry && !isTRUE(limits$worker_retried) &&
+          !isTRUE(limits$review_retried) && !inherits(model, "OpenAIResponsesLanguageModel") &&
+          !isTRUE(attr(response, "aisdk_no_replay")) &&
+          is.function(limits$review$checkpoint_calls) &&
+          review_rebalance(limits, length(scope$records))) {
+        retry <- length(scope$records) < limits$max_model_calls - (limits$review_floor %||% 0)
+      }
       if (!retry || isTRUE(attr(response, "aisdk_no_replay"))) isolated_block("review_transport")
       if (!is.null(limits$review_evidence)) isolated_checkpoint(limits, limits$review_evidence)
       limits$review_retried <- TRUE
@@ -303,6 +312,26 @@ review_receipts <- function(audit, rejected) {
         notes <- c(notes, sprintf(
           "For [s%d] the tested raw condition matched %d. Check the field, group and quantifier.",
           audit$line[i], count[i]))
+      }
+    }
+  }
+  prop_kind <- audit[["property_kind"]]
+  if (is.character(prop_kind) && length(prop_kind) == nrow(audit)) {
+    prop_msgs <- c(
+      partition_exhaustive = "For [s%d] host partition check confirmed all input rows are included with 0 excluded rows; do not claim the grouping rule drops rows or leaves a gap.",
+      crosstab_conflation = "For [s%d] host cross-tab check confirmed that group spans multiple levels of that input column; do not equate the group key with one column level.",
+      scale_subgroup_invariant = "For [s%d] host invariance check confirmed output stays unchanged when rescaling one subgroup while its share of total weight shifts; do not infer between-subgroup shares or dominance.",
+      tail_sensitive = "For [s%d] host perturbation check confirmed perturbing only an extreme tail row changes the output; do not claim only leading or below-cutoff rows affect the result.",
+      unshared_sensitive = "For [s%d] host perturbation check confirmed dropping unshared rows changes the output; do not claim the calculation excludes or ignores unshared rows.",
+      multiplicity_invariant = "For [s%d] host invariance check confirmed duplicating rows leaves output unchanged; do not claim repeated records alter the value.",
+      sign_invariant = "For [s%d] host invariance check confirmed flipping signs leaves output unchanged; do not infer direction from an unsigned statistic."
+    )
+    for (i in utils::head(rejected, 6L)) {
+      pk <- prop_kind[[i]]
+      if (identical(state[[i]], "counterexample") &&
+          identical(audit[["basis"]][[i]], "property") &&
+          is.character(pk) && length(pk) == 1L && !is.na(pk) && pk %in% names(prop_msgs)) {
+        notes <- c(notes, sprintf(prop_msgs[[pk]], audit$line[i]))
       }
     }
   }
