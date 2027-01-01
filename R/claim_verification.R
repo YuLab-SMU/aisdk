@@ -73,9 +73,19 @@ verify_claims <- function(text, checks, required = names(checks)) {
           c(status, rep.int("missing", length(missing))))
 }
 
+claim_actionable <- function(audit) {
+  bad <- audit$status != "supported"
+  state <- audit[["decision"]]
+  if (is.character(state) && length(state) == nrow(audit)) {
+    active <- bad & !state %in% "deferred"
+    if (any(active)) return(active)
+  }
+  bad
+}
+
 claim_feedback <- function(audit) {
   if (is.null(audit)) return("")
-  bad <- audit[audit$status != "supported", , drop = FALSE]
+  bad <- audit[claim_actionable(audit), , drop = FALSE]
   if (!nrow(bad)) return("")
   tags <- ifelse(nzchar(bad$id), paste0("[", bad$id, "]"), paste("line", bad$line))
   paste("Recheck", paste(utils::head(paste(tags, bad$status), 6L), collapse = ", "),

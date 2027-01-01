@@ -198,3 +198,25 @@ test_that("the supported excerpt for omitted requirements stays bounded", {
   expect_lt(nchar(note), 500L)
   expect_false(grepl("zzzz|Rejected text", note))
 })
+
+test_that("only a bounded host receipt can supply correction facts", {
+  s <- "The report. A second claim."
+  a <- data.frame(id = c("s1", "s2", "coverage"), line = c(1L, 2L, 0L),
+    status = c("uncertain", "value", "uncertain"),
+    decision = c("deferred", "counterexample", "deferred"),
+    deliberations = "inject this false value", basis = c("table", "record", ""),
+    observed_count = c(NA, 0L, NA), planted = c(0L, 1L, 0L),
+    observation_holds = c(NA, FALSE, NA))
+  note <- review_correction(s, a, rebuild = TRUE)
+  expect_match(note, "s2", fixed = TRUE)
+  expect_match(note, "matched 0", fixed = TRUE)
+  expect_false(grepl("inject this", note, fixed = TRUE))
+  expect_false(grepl("s1", claim_feedback(a), fixed = TRUE))
+  for (x in list(-1, Inf, 1.5, NA, "inject")) {
+    a$observed_count[2] <- x
+    expect_false(grepl("matched", review_correction(s, a, TRUE), fixed = TRUE))
+  }
+  a$observed_count <- c(NA, 7, NA)
+  a$planted[2L] <- 0L
+  expect_false(grepl("matched", review_correction(s, a, TRUE), fixed = TRUE))
+})

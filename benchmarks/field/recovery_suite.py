@@ -55,12 +55,17 @@ def design():
     return waves
 
 
-def prepare(base, image, papers=None, replication=False, grounding=False, proof=False):
-    process = replication or grounding or proof
+def prepare(base, image, papers=None, replication=False, grounding=False, proof=False, logic=False):
+    process = replication or grounding or proof or logic
+    models = MODELS
     raw = base/"inputs"
     raw.mkdir(parents=True)
     if papers:
-        if proof:
+        if logic:
+            from logic.design import MODELS as models, schedule
+            from logic.questions import TASKS as tasks, oracle as reference, PROBE
+            from logic.sources import materialize
+        elif proof:
             from proof.design import schedule
             from proof.questions import TASKS as tasks, oracle as reference, PROBE
             from proof.sources import materialize
@@ -86,7 +91,12 @@ def prepare(base, image, papers=None, replication=False, grounding=False, proof=
         materialize(papers, raw)
         files = FILES[2:] + ("papers/design.py", "papers/sources.py", "papers/questions.py",
                              "papers/check_tables.R", "claude_trial.py")
-        if proof:
+        if logic:
+            seed = 628711
+            files = FILES[2:] + ("logic/design.py", "logic/sources.py",
+                                 "logic/questions.py", "logic/check_tables.R",
+                                 "replication/sources.py", "papers/sources.py", "claude_trial.py")
+        elif proof:
             seed = 942811
             files = FILES[2:] + ("proof/design.py", "proof/sources.py",
                                  "proof/questions.py", "proof/check_tables.R",
@@ -110,7 +120,9 @@ def prepare(base, image, papers=None, replication=False, grounding=False, proof=
         wave = base/f"wave{batch}"
         settings = setup(wave, image)
         settings.update(provider="workbuddy", reviewer="kimi-k3.2-flash", caption="glm-5.3-flash")
-        if grounding or proof:
+        if logic:
+            settings.update(record_queries=True, propositions=True)
+        if grounding or proof or logic:
             settings["inspect_source"] = True
         dest = wave/"cases"
         dest.mkdir()
@@ -145,7 +157,7 @@ def prepare(base, image, papers=None, replication=False, grounding=False, proof=
                 writer.writerows(held)
             (dest/f"{name}.txt").write_text(f"{question} Unit: {unit}. {REPORT}\n")
         fixed = {str(p.relative_to(wave)): sha(p) for folder in [dest,wave/"runs"] for p in folder.iterdir()}
-        plan = dict(settings=settings, schedule=jobs, sha256=fixed, models=MODELS, limits=LIMITS,
+        plan = dict(settings=settings, schedule=jobs, sha256=fixed, models=models, limits=LIMITS,
                     rules=RULES, rubric=RUBRIC, registered=time.time(), scripts=scripts)
         if process:
             plan["process"] = ("Require an unchanged submitted program to reproduce the full numeric "
@@ -155,7 +167,7 @@ def prepare(base, image, papers=None, replication=False, grounding=False, proof=
         plans[str(batch)] = sha(wave/"plan.json")
     registry = dict(plans=plans, workers=WORKERS)
     if papers:
-        series = "proof" if proof else "grounding" if grounding else "replication" if replication else "papers"
+        series = "logic" if logic else "proof" if proof else "grounding" if grounding else "replication" if replication else "papers"
         if process:
             registry[series] = True
         subprocess.run(["Rscript", "--vanilla", HERE/series/"check_tables.R"], cwd=base, check=True)
@@ -167,7 +179,9 @@ def registered_design(base):
     frozen = json.loads((base/"registered.json").read_text())
     if "cli" not in frozen:
         return design()
-    if frozen.get("proof"):
+    if frozen.get("logic"):
+        from logic.design import schedule
+    elif frozen.get("proof"):
         from proof.design import schedule
     elif frozen.get("grounding"):
         from grounding.design import schedule
@@ -185,7 +199,15 @@ def verify(base, batch):
     frozen = json.loads((base/"registered.json").read_text())
     assert frozen["workers"] == WORKERS and frozen["plans"][str(batch)] == sha(wave/"plan.json")
     p = json.loads((wave/"plan.json").read_text())
-    assert p["limits"] == LIMITS and p["models"] == MODELS and p["schedule"] == registered_design(base)[batch]
+    models = MODELS
+    if frozen.get("logic"):
+        from logic.design import MODELS as models
+        settings = p["settings"]
+        assert settings["provider"] == "workbuddy"
+        assert all(key.endswith("-flash") and value == key for key, value in models.items())
+        assert all(settings[k] in models for k in ("reviewer", "caption"))
+        assert all(settings[k] is True for k in ("inspect_source", "record_queries", "propositions"))
+    assert p["limits"] == LIMITS and p["models"] == models and p["schedule"] == registered_design(base)[batch]
     assert p["rules"] == RULES and p["rubric"] == RUBRIC
     assert all(sha(wave/f) == h for f,h in p["sha256"].items())
     assert all(sha(HERE/f) == h for f,h in p["scripts"].items())
@@ -205,7 +227,7 @@ def pair(base, job):
         start = time.time()
         trial(wave, plan["settings"], name, job["unit"], (src/f"{name}.txt").read_text(),
               key, arm, (src/f"{name}.csv").read_bytes(), (src/f"{name}-held.csv").read_bytes(),
-              models=MODELS)
+              models=plan["models"])
         if "process" in plan and (target/"analysis.R").is_file():
             from paired import replay
             replay(plan["settings"]["image"], "input.csv", (src/f"{name}-process.csv").read_bytes(),
@@ -245,7 +267,10 @@ if __name__ == "__main__":
     parser.add_argument("--replication", action="store_true", help="Use the second literature study with --papers")
     parser.add_argument("--grounding", action="store_true", help="Audit source records on the third literature study")
     parser.add_argument("--proof", action="store_true", help="Use the fourth independent article cohort")
+    parser.add_argument("--logic", action="store_true", help="Flash-only proposition study")
     args = parser.parse_args()
+    if args.logic and (not args.papers or args.grounding or args.proof or args.replication):
+        parser.error("Use --logic with --papers only")
     if args.proof and (args.grounding or args.replication or not args.papers):
         parser.error("Use --proof with --papers only")
     if args.grounding and (args.replication or not args.papers):
@@ -258,7 +283,7 @@ if __name__ == "__main__":
     if args.mode == "prepare":
         if not args.image:
             parser.error("Supply a local Docker image.")
-        prepare(base, args.image, args.papers, args.replication, args.grounding, args.proof)
+        prepare(base, args.image, args.papers, args.replication, args.grounding, args.proof, args.logic)
     elif args.mode == "run":
         execute(base)
     elif args.mode == "grade":

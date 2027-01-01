@@ -142,6 +142,12 @@ def audit(source, digest=None, *, triplets=False):
         settings = plan["settings"]
         reviewers = [settings[k] for k in ("reviewer", "caption")]
         assert settings["provider"] == "workbuddy"
+        if registry.get("logic"):
+            from logic.design import MODELS as flash
+            assert plan["models"] == flash
+            assert all(m == k and k.endswith("-flash") for k, m in flash.items())
+            assert all(m in flash for m in reviewers)
+            assert all(settings[k] is True for k in ("inspect_source", "record_queries", "propositions"))
         expected_runs = set()
         for job in plan["schedule"]:
             name, key = job["name"], job["key"]

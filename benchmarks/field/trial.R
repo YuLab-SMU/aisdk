@@ -234,6 +234,7 @@ isolated <- function() {
       function() read.csv(file.path(path, "visible.csv")), task, artifacts, reviewer,
       aisdk.evidence::docker_reference(config$image), config$unit, caption = caption, probe = TRUE,
       group = group_key, inspect_source = isTRUE(config$inspect_source),
+      record_queries = isTRUE(config$record_queries), propositions = isTRUE(config$propositions),
       judge = reviewer,
       referee = if (isTRUE(config$inspect_source)) caption else reviewer)
     checkpoint <- policy$checkpoint

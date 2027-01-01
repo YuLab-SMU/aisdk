@@ -281,11 +281,39 @@ prose_spans <- function(text) {
 
 # The checker can return only statuses. Quote the worker's own rejected
 # spans by number, with no untrusted free-form feedback from the reviewer.
+# Only a checked count and host vocabulary can cross back into a
+# revision request. Raw reader text and candidate selectors stay local.
+review_receipts <- function(audit, rejected) {
+  state <- audit[["decision"]]
+  if (!is.character(state) || length(state) != nrow(audit)) return("")
+  notes <- character()
+  if (any(state[rejected] %in% c("disagreement", "unverified"))) {
+    notes <- "Evidence unresolved. Separate observations from rules and state the exact scope."
+  }
+  count <- audit[["observed_count"]]
+  holds <- audit[["observation_holds"]]
+  controls <- audit[["planted"]]
+  if (is.numeric(count) && is.logical(holds) && is.numeric(controls)) {
+    for (i in utils::head(rejected, 6L)) {
+      if (identical(state[[i]], "counterexample") &&
+          identical(audit[["basis"]][[i]], "record") &&
+          identical(holds[[i]], FALSE) && isTRUE(controls[i] > 0) &&
+          is.finite(count[i]) && count[i] == floor(count[i]) && count[i] >= 0 &&
+          count[i] <= 1e6) {
+        notes <- c(notes, sprintf(
+          "For [s%d] the tested raw condition matched %d. Check the field, group and quantifier.",
+          audit$line[i], count[i]))
+      }
+    }
+  }
+  paste(notes, collapse = " ")
+}
+
 review_correction <- function(text, audit, rebuild = FALSE) {
   pieces <- prose_spans(text)
   ids <- paste0("s", seq_along(pieces))
   rows <- audit$line
-  reject <- which(audit$status != "supported" & rows > 0L & rows <= length(pieces))
+  reject <- which(claim_actionable(audit) & rows > 0L & rows <= length(pieces))
   reject <- reject[audit$id[reject] == ids[rows[reject]]]
   if (length(reject)) {
     selected <- utils::head(reject, 6L)
@@ -323,6 +351,8 @@ review_correction <- function(text, audit, rebuild = FALSE) {
     direction = "Verify direction and rank before rounding. Check ties.",
     cause = "Remove unproven explanations. Limit conclusions to the observed comparison."
   )
+  receipt <- review_receipts(audit, reject)
+  if (nzchar(receipt)) instruction <- paste(instruction, receipt)
   keys <- intersect(names(hints), audit$status[reject])
   if (length(keys)) instruction <- paste(c(instruction, hints[keys]), collapse = " ")
   keep <- which(audit$status == "supported" & rows > 0L & rows <= length(pieces))
