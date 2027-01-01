@@ -37,7 +37,12 @@ result_preview <- function(value, text, width) {
     text <- result_lm_summary(value)
   } else {
     pos <- regexpr("error|failed|exception", text, ignore.case = TRUE)
-    if (pos > width) text <- substr(text, max(1, pos - 40), pos + width)
+    if (nchar(text) > width) {
+      # A handle preserves the complete result, but even its first
+      # preview should include exit diagnostics at the end of a long log.
+      if (pos > width) text <- substring(text, max(1, pos - 40))
+      if (nchar(text) > width) return(bounded_result_preview(text, width))
+    }
   }
   trim_context_preview(text, width)
 }

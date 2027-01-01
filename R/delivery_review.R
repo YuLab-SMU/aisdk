@@ -79,7 +79,10 @@ verify_prose <- function(text, judge) {
 #'   proceed with one complete writer and review pair after checking
 #'   the evidence again. It records `report_recovery`.
 #'   Unused calls do not fill
-#'   the budget. Without this plan only final verification is reserved.
+#'   the budget. In a recoverable run, a checkpoint overrun may use
+#'   the rewrite allowance after work has begun. A complete draft and
+#'   verification remain mandatory. A portion of remaining wall time is
+#'   also held back when requesting model calls. Without this plan only final verification is reserved.
 #' @details `ask(model, messages, max_tokens)` makes one tool-free model
 #'   request in a fresh context. Supply a language model object, a list of
 #'   messages and a positive output limit. It returns the completed text.
@@ -111,6 +114,33 @@ delivery_review <- function(checkpoint, verify, confirm, reserve = 1L, instructi
   }
   structure(list(checkpoint = checkpoint, verify = verify, confirm = confirm, instructions = instructions,
                  checkpoint_calls = checkpoint_calls, reserve = as.integer(reserve)), class = "aisdk_delivery_review")
+}
+
+# A failed transport or an independent disagreement can invalidate an
+# initial estimate. The shared ledger is authoritative. Only a recoverable
+# session with paid work may transfer the spare rewrite to the active
+# checkpoint. Every delivery still needs the writer and ALL verifiers.
+review_rebalance <- function(limits, used, ready = FALSE) {
+  if (!isTRUE(limits$recover) || used < 1L || !is.null(limits$draft_call) ||
+      isTRUE(limits$artifact_repair) || isTRUE(limits$report_recovery)) return(FALSE)
+  pair <- 1 + limits$review$reserve
+  if (limits$max_model_calls - used < pair + !ready) return(FALSE)
+  limits$report_recovery <- TRUE
+  limits$review_floor <- pair
+  TRUE
+}
+
+# Recompute on every request, including a charged retry. Reserve elapsed
+# time as well as calls so no writer can silently take the audit deadline.
+review_time <- function(limits, remaining, writer = FALSE, closing = FALSE) {
+  if (!isTRUE(limits$recover) || !is.function(limits$review$checkpoint_calls) ||
+      !is.finite(remaining)) return(remaining)
+  later <- if (writer && closing) limits$review$reserve else limits$review_floor %||% 0L
+  if (!closing && writer) later <- later + 1L
+  if (later <= 0L) return(remaining)
+  # Never promise more than half of the remaining time to future calls.
+  # Cap the per-call holdback for long-lived jobs.
+  remaining - min(remaining / 2, 12 * later)
 }
 
 review_report_reserve <- function(limits) {
@@ -166,13 +196,15 @@ review_request <- function(scope, limits) {
     remaining <- limits$deadline - proc.time()[["elapsed"]]
     if (remaining <= 0) isolated_block("timeout")
     if (length(scope$records) >= limits$max_model_calls) isolated_block("max_model_calls")
-    if (limits$max_model_calls - length(scope$records) <= (limits$review_floor %||% 0)) {
+    if (limits$max_model_calls - length(scope$records) <= (limits$review_floor %||% 0) &&
+        !(!recovering && is.function(limits$review$checkpoint_calls) &&
+          review_rebalance(limits, length(scope$records)))) {
       # The first review already started. An unused rewrite is of no use
       # if the host cannot finish evaluating the current candidate. Keep
       # checkpoints, transport retries and any later requests fenced off.
       if (recovering || is.null(limits$draft_call) || is.null(limits$first_review_call) ||
           !is.null(limits$repair_call) || isTRUE(limits$review_extension) ||
-          isTRUE(limits$artifact_repair)) isolated_block("review_budget")
+          isTRUE(limits$artifact_repair) || isTRUE(limits$report_recovery)) isolated_block("review_budget")
       isolated_checkpoint(limits, limits$review_evidence)
       limits$review_extension <- TRUE
     }
@@ -182,6 +214,7 @@ review_request <- function(scope, limits) {
     if (!is.null(limits$repair_call) && is.null(limits$recheck_call)) {
       limits$recheck_call <- length(scope$records) + 1L
     }
+    remaining <- review_time(limits, remaining)
     params <- list(messages = messages, temperature = 0, timeout_seconds = remaining,
                    total_timeout_seconds = remaining, max_tokens = min(limits$review_cap, max_tokens))
     before <- length(scope$records)

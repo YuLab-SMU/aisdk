@@ -55,12 +55,16 @@ def design():
     return waves
 
 
-def prepare(base, image, papers=None, replication=False, grounding=False):
-    process = replication or grounding
+def prepare(base, image, papers=None, replication=False, grounding=False, proof=False):
+    process = replication or grounding or proof
     raw = base/"inputs"
     raw.mkdir(parents=True)
     if papers:
-        if grounding:
+        if proof:
+            from proof.design import schedule
+            from proof.questions import TASKS as tasks, oracle as reference, PROBE
+            from proof.sources import materialize
+        elif grounding:
             from grounding.design import schedule
             from grounding.questions import TASKS as tasks, oracle as reference, PROBE
             from grounding.sources import materialize
@@ -82,7 +86,12 @@ def prepare(base, image, papers=None, replication=False, grounding=False):
         materialize(papers, raw)
         files = FILES[2:] + ("papers/design.py", "papers/sources.py", "papers/questions.py",
                              "papers/check_tables.R", "claude_trial.py")
-        if grounding:
+        if proof:
+            seed = 942811
+            files = FILES[2:] + ("proof/design.py", "proof/sources.py",
+                                 "proof/questions.py", "proof/check_tables.R",
+                                 "replication/sources.py", "papers/sources.py", "claude_trial.py")
+        elif grounding:
             seed = 561737
             files = FILES[2:] + ("grounding/design.py", "grounding/sources.py",
                                  "grounding/questions.py", "grounding/check_tables.R",
@@ -101,7 +110,7 @@ def prepare(base, image, papers=None, replication=False, grounding=False):
         wave = base/f"wave{batch}"
         settings = setup(wave, image)
         settings.update(provider="workbuddy", reviewer="kimi-k3.2-flash", caption="glm-5.3-flash")
-        if grounding:
+        if grounding or proof:
             settings["inspect_source"] = True
         dest = wave/"cases"
         dest.mkdir()
@@ -146,7 +155,7 @@ def prepare(base, image, papers=None, replication=False, grounding=False):
         plans[str(batch)] = sha(wave/"plan.json")
     registry = dict(plans=plans, workers=WORKERS)
     if papers:
-        series = "grounding" if grounding else "replication" if replication else "papers"
+        series = "proof" if proof else "grounding" if grounding else "replication" if replication else "papers"
         if process:
             registry[series] = True
         subprocess.run(["Rscript", "--vanilla", HERE/series/"check_tables.R"], cwd=base, check=True)
@@ -158,7 +167,9 @@ def registered_design(base):
     frozen = json.loads((base/"registered.json").read_text())
     if "cli" not in frozen:
         return design()
-    if frozen.get("grounding"):
+    if frozen.get("proof"):
+        from proof.design import schedule
+    elif frozen.get("grounding"):
         from grounding.design import schedule
     elif frozen.get("replication"):
         from replication.design import schedule
@@ -233,7 +244,10 @@ if __name__ == "__main__":
     parser.add_argument("--papers", type=Path, help="Prepare a Claude Code study from JATS XML")
     parser.add_argument("--replication", action="store_true", help="Use the second literature study with --papers")
     parser.add_argument("--grounding", action="store_true", help="Audit source records on the third literature study")
+    parser.add_argument("--proof", action="store_true", help="Use the fourth independent article cohort")
     args = parser.parse_args()
+    if args.proof and (args.grounding or args.replication or not args.papers):
+        parser.error("Use --proof with --papers only")
     if args.grounding and (args.replication or not args.papers):
         parser.error("Use --grounding with --papers only")
     if args.replication and not args.papers:
@@ -244,7 +258,7 @@ if __name__ == "__main__":
     if args.mode == "prepare":
         if not args.image:
             parser.error("Supply a local Docker image.")
-        prepare(base, args.image, args.papers, args.replication, args.grounding)
+        prepare(base, args.image, args.papers, args.replication, args.grounding, args.proof)
     elif args.mode == "run":
         execute(base)
     elif args.mode == "grade":

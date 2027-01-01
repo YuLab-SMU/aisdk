@@ -49,7 +49,10 @@ A tool-free restart with insufficient calls for two pairs can
 proceed with one complete writer and review pair after checking
 the evidence again. It records \code{report_recovery}.
 Unused calls do not fill
-the budget. Without this plan only final verification is reserved.}
+the budget. In a recoverable run, a checkpoint overrun may use
+the rewrite allowance after work has begun. A complete draft and
+verification remain mandatory. A portion of remaining wall time is
+also held back when requesting model calls. Without this plan only final verification is reserved.}
 }
 \value{
 A host policy with checkpoint, verify and confirm callbacks.

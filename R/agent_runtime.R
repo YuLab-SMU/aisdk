@@ -1028,7 +1028,8 @@ run_agent_runtime <- function(model,
           evidence <- isolated_checkpoint(limits, evidence)
           if (planned_review && !is.null(evidence) && !is.list(evidence)) {
             if (is.null(limits$draft_call)) {
-              if (limits$max_model_calls - length(scope$records) < limits$review_floor) {
+              if (limits$max_model_calls - length(scope$records) < limits$review_floor &&
+                  !review_rebalance(limits, length(scope$records), ready = TRUE)) {
                 isolated_block("review_budget")
               }
               limits$draft_call <- length(scope$records) + 1L
@@ -1162,6 +1163,7 @@ run_agent_runtime <- function(model,
 
         if (!is.null(limits) && is.finite(limits$deadline)) {
           remaining <- max(0.001, limits$deadline - proc.time()[["elapsed"]])
+          if (planned_review) remaining <- review_time(limits, remaining, TRUE, closing)
           params$timeout_seconds <- min(params$timeout_seconds %||% Inf, remaining)
           params$total_timeout_seconds <- min(params$total_timeout_seconds %||% Inf, remaining)
         }

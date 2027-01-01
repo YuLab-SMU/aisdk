@@ -107,7 +107,9 @@ meter_class <- R6::R6Class("Meter", inherit = LanguageModelV1, public = list(
       log$image <- NULL
       log$views <- log$views + 1L
     }
-    params$total_timeout_seconds <- max(0.001, min(100, left()))
+    cap <- params$total_timeout_seconds
+    if (is.null(cap)) cap <- Inf
+    params$total_timeout_seconds <- max(0.001, min(100, left(), cap))
     # Capture the actual evidence arriving at the provider boundary.
     observations <- Filter(function(m) identical(m$role, "tool"), params$messages)
     sizes <- lapply(observations, function(m) nchar(m$content))

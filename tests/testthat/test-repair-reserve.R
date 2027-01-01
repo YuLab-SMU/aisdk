@@ -34,3 +34,29 @@ test_that("a restored review can use its last complete pair without tools", {
   expect_identical(b$text, "")
   expect_length(b$usage_records, 2L)
 })
+
+test_that("recovery protects a whole multi-reader close across a charged overrun", {
+  x <- new.env(parent = emptyenv())
+  x$review <- list(reserve = 2, checkpoint_calls = function() 3L)
+  x$max_model_calls <- 12L
+  x$recover <- TRUE
+  x$review_floor <- review_report_reserve(x)
+  expect_equal(x$review_floor, 6)
+  expect_false(review_rebalance(x, 0L))
+  expect_false(review_rebalance(x, 9L))
+  expect_true(review_rebalance(x, 6L))
+  expect_equal(x$review_floor, 3)
+  expect_false(review_rebalance(x, 7L))
+  expect_lt(review_time(x, 89, TRUE, TRUE), 89)
+  expect_equal(review_time(x, 8, TRUE, TRUE), 4)
+  x$recover <- FALSE
+  expect_equal(review_time(x, 8, TRUE, TRUE), 8)
+})
+
+test_that("the last diagnostic survives a long result preview", {
+  log <- paste0("begin ", strrep("x", 10000), " finished")
+  p <- result_preview(NULL, log, 180L)
+  expect_true(startsWith(p, "begin"))
+  expect_true(endsWith(p, "finished"))
+  expect_lte(nchar(p), 180)
+})
