@@ -1793,6 +1793,7 @@ run_agent_runtime <- function(model,
       if (planned_review) {
         task_state$details$report_reserve <- review_report_reserve(limits)
         if (isTRUE(limits$artifact_repair)) task_state$details$artifact_repair <- TRUE
+        if (isTRUE(limits$review_extension)) task_state$details$review_extension <- TRUE
         task_state$details$draft_call <- limits$draft_call
         task_state$details$first_review_call <- limits$first_review_call
       }

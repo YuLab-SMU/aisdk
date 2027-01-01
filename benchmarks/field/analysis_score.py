@@ -127,6 +127,14 @@ def grade(base, plan, batch, prefix):
             review_tokens=sum(r['tokens'] for r in known if r['role']=='review'),
             fixes=len(trace.get('corrections') or []),corrected=int(bool(details.get('corrected'))),
             seconds=trace.get('seconds'),notes=rating['notes']))
+        if 'process' in plan:
+            check = root/'process'
+            digest = check/'input.sha256'
+            reference = read(base/'cases'/f'{name}-process.json')
+            intact = (digest.is_file() and digest.read_bytes()==sha(base/'cases'/f'{name}-process.csv').encode()
+                      and (check/'analysis.R').is_file() and sha(check/'analysis.R')==sha(root/'analysis.R'))
+            process = ran('process') and intact and inspect(check,reference)['table']
+            rows[-1].update(prior_strict=int(strict),process=int(process),strict=int(strict and process))
     write_rows(prefix/'scores.csv',rows)
 
 

@@ -71,7 +71,10 @@ verify_prose <- function(text, judge) {
 #'   feedback and a correction would otherwise be impossible, the second
 #'   pair may fund one last artifact correction. The estimate must still
 #'   leave room for every checkpoint call, a writer and final verification.
-#'   No failed verification can release an answer. Unused calls do not fill
+#'   An unfinished first review can instead spend one call from the
+#'   optional second pair. This records `review_extension` and leaves
+#'   tools closed. No failed verification can release an answer.
+#'   Unused calls do not fill
 #'   the budget. Without this plan only final verification is reserved.
 #' @details `ask(model, messages, max_tokens)` makes one tool-free model
 #'   request in a fresh context. Supply a language model object, a list of
@@ -132,7 +135,8 @@ review_work_budget <- function(limits, used, feedback = NULL) {
     return(sprintf(paste(
       "One artifact correction remains. Fix the reported issue and rerun now.",
       "The host reserves %d checks and %d calls for writing and verification.",
-      "No further artifact edits are available."
+      "Do not inspect or list files in a separate call. Use the available schema.",
+      "Include the edit and its execution in your next action. No further artifact edits are available."
     ), estimate, pair))
   }
   sprintf(paste(
@@ -154,7 +158,14 @@ review_request <- function(scope, limits) {
     if (remaining <= 0) isolated_block("timeout")
     if (length(scope$records) >= limits$max_model_calls) isolated_block("max_model_calls")
     if (limits$max_model_calls - length(scope$records) <= (limits$review_floor %||% 0)) {
-      isolated_block("review_budget")
+      # The first review already started. An unused rewrite is of no use
+      # if the host cannot finish evaluating the current candidate. Keep
+      # checkpoints, transport retries and any later requests fenced off.
+      if (recovering || is.null(limits$draft_call) || is.null(limits$first_review_call) ||
+          !is.null(limits$repair_call) || isTRUE(limits$review_extension) ||
+          isTRUE(limits$artifact_repair)) isolated_block("review_budget")
+      isolated_checkpoint(limits, limits$review_evidence)
+      limits$review_extension <- TRUE
     }
     if (!is.null(limits$draft_call) && is.null(limits$first_review_call)) {
       limits$first_review_call <- length(scope$records) + 1L
@@ -214,7 +225,12 @@ review_valid <- function(verdict) {
 prose_spans <- function(text) {
   # Keep punctuation, decimals and all non-whitespace text. Never let the
   # reviewer select which parts of the response will be checked.
+  # A semicolon in a numeric annotation often separates the count
+  # from the value for one subject. Keep them together for citation.
+  # Never skip a sentence boundary, newline or unclosed parenthesis.
   pieces <- trimws(strsplit(text, paste0(
+    "\\((?:[^().!?;\r\n\u3002\uff01\uff1f\uff1b]|\\.(?=[0-9])){0,60}[0-9][% ]*;[ ]*",
+    "(?:[[:alpha:]]{1,10}[ =]+)?[-+0-9][0-9.,% ]*(?:[[:alpha:]]{1,12})?\\)(*SKIP)(*F)|",
     "[\r\n]+|(?<=[.!?;])[[:space:]]+|(?<=[\u3002\uff01\uff1f\uff1b])"
   ), perl = TRUE)[[1L]])
   pieces <- pieces[nzchar(pieces)]
@@ -256,7 +272,9 @@ review_correction <- function(text, audit, rebuild = FALSE) {
     subject = paste("Use the exact subject, statistic and group labels from the request.",
                     "Remove any paraphrase that changes the measurement or aggregation."),
     scope = "Check every member of a claimed set or range. Omit optional summaries.",
-    value = "Check keys, counts, values and differences separately. Round only at the end.",
+    value = paste("Rebuild the incorrect sentence from its own ranked row.",
+                  "Copy any pre-rounded levels and gaps exactly. Never subtract rounded levels."),
+    uncertain = "Use short separate sentences. Keep each key and measurement together. Omit optional claims.",
     units = "Check units separately for measured levels and differences.",
     direction = "Verify direction and rank before rounding. Check ties.",
     cause = "Remove unproven explanations. Limit conclusions to the observed comparison."

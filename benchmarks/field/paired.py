@@ -70,7 +70,7 @@ def collect(cid, folder):
         if len(body) <= 2097152:
             (folder/item).write_bytes(body)
 
-def replay(image, file, source, script, target):
+def replay(image, file, source, script, target, attest=False):
     target.mkdir()
     with box(image,file,source) as cid:
         put(cid,"analysis.R",script)
@@ -83,6 +83,13 @@ def replay(image, file, source, script, target):
         (target/"exit.txt").write_text(str(proc.returncode))
         (target/"replay.log").write_bytes(proc.stdout)
         collect(cid,target)
+        if attest:
+            try:
+                value = docker("exec",cid,"timeout","4","bash","-ec",
+                               'test -f "$1" && test ! -L "$1" && sha256sum -- "$1"', "check", file)
+            except subprocess.CalledProcessError:
+                value = b""
+            (target/"input.sha256").write_bytes(value[:64])
 
 def run_driver(driver, cid, arm, model, folder, turns, max_tokens, library=None):
     args = ["Rscript", "--vanilla", str(driver), cid, arm, model, str(folder),

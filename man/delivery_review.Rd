@@ -41,7 +41,10 @@ and \code{reserve} verifier calls. If a checkpoint returns actionable
 feedback and a correction would otherwise be impossible, the second
 pair may fund one last artifact correction. The estimate must still
 leave room for every checkpoint call, a writer and final verification.
-No failed verification can release an answer. Unused calls do not fill
+An unfinished first review can instead spend one call from the
+optional second pair. This records \code{review_extension} and leaves
+tools closed. No failed verification can release an answer.
+Unused calls do not fill
 the budget. Without this plan only final verification is reserved.}
 }
 \value{

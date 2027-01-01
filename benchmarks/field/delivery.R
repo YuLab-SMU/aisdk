@@ -1,3 +1,23 @@
+# A resumed worker can lack the earlier tool transcript. Summarise the
+# host's frozen input and use a fixed diagnostic from the last failed
+# command. Never copy sandbox text, cell values or commands into feedback.
+partial_hint <- function() {
+  note <- "Work in the current directory. Replace and run the complete script now. Use a count-free title on every input."
+  input <- file.path(path, "visible.csv")
+  schema <- if (file.exists(input)) tryCatch({
+    d <- read.csv(input, nrows = 100L, check.names = FALSE)
+    if (ncol(d) <= 16L && all(grepl("^[a-z][a-z0-9_]{0,23}$", names(d)))) {
+      paste("input.csv sample types:", paste(names(d), vapply(d, typeof, ""), sep = ":", collapse = ", "))
+    }
+  }, error = function(e) NULL)
+  failed <- Filter(function(a) isTRUE(a$status != 0L), log$actions)
+  if (length(failed) && isTRUE(grepl("non-numeric argument", failed[[length(failed)]]$output, fixed = TRUE))) {
+    note <- paste(note, "Last error: non-numeric argument. Check types after combining text and numbers;",
+                  "build data frames with separate numeric columns before arithmetic or plotting.")
+  }
+  paste(c(note, schema), collapse = " ")
+}
+
 # This host check is identical across arms and only uses visible work.
 # Never source a worker script or read encoded R objects from the sandbox.
 delivery_snapshot <- function() {
@@ -24,7 +44,7 @@ delivery_snapshot <- function() {
   if (!length(lines) || !identical(hashes[1L], source_hash)) return(NULL)
   if (length(lines) == 2L && lines[2L] %in% c("result.csv", "plot.png")) {
     return(list(feedback = paste(lines[2L], "is missing or empty. Fix and rerun analysis.R",
-                                 "to regenerate both files in the project directory.")))
+                                 "to regenerate both files in the project directory.", partial_hint())))
   }
   if (length(hashes) != 4L || !all(grepl("^[0-9a-f]{64}$", hashes))) return(NULL)
   if (!identical(hashes, log$signature)) {
@@ -60,4 +80,21 @@ delivery_verify <- function(text) {
   text <- gsub("(?<=[0-9]),(?=[0-9]{3}([^0-9]|$))", "", text, perl = TRUE)
   numbers <- as.numeric(regmatches(text, gregexpr("[0-9]+(\\.[0-9]+)?", text))[[1]])
   all(top[, 1:2] %in% numbers) && any(abs(numbers - top[1, 3]) <= 0.00501)
+}
+
+# Restore the most recent failed command and observation from a trusted
+# host ledger on the first resumed worker call. No command is executed.
+# Keep tool output in its original role, away from reviewers and policies.
+previous_failure <- function(actions, model) {
+  failed <- Filter(function(x) isTRUE(x$status != 0L), actions)
+  if (!length(failed)) return(list())
+  last <- failed[[length(failed)]]
+  valid <- function(x) is.character(x) && length(x) == 1L && !is.na(x)
+  if (!valid(last$command) || !valid(last$output) || nchar(last$command) > 8000L) return(list())
+  id <- "saved_failure"
+  call <- list(id = id, type = "function", "function" = list(name = "terminal",
+    arguments = as.character(jsonlite::toJSON(list(command = last$command), auto_unbox = TRUE))))
+  list(list(role = "assistant", content = NULL, tool_calls = list(call)),
+       model$format_tool_result(id, "terminal", paste("Earlier exit", as.integer(last$status),
+                                                     substr(last$output, 1L, 2000L))))
 }

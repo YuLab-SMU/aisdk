@@ -55,13 +55,18 @@ def design():
     return waves
 
 
-def prepare(base, image, papers=None):
+def prepare(base, image, papers=None, replication=False):
     raw = base/"inputs"
     raw.mkdir(parents=True)
     if papers:
-        from papers.design import schedule
-        from papers.questions import TASKS as tasks, oracle as reference
-        from papers.sources import materialize
+        if replication:
+            from replication.design import schedule
+            from replication.questions import TASKS as tasks, oracle as reference, PROBE
+            from replication.sources import materialize
+        else:
+            from papers.design import schedule
+            from papers.questions import TASKS as tasks, oracle as reference
+            from papers.sources import materialize
         import shutil
         cli = shutil.which("claude")
         if not cli:
@@ -72,6 +77,11 @@ def prepare(base, image, papers=None):
         materialize(papers, raw)
         files = FILES[2:] + ("papers/design.py", "papers/sources.py", "papers/questions.py",
                              "papers/check_tables.R", "claude_trial.py")
+        if replication:
+            seed = 115049
+            files = FILES[2:] + ("replication/design.py", "replication/sources.py",
+                                 "replication/questions.py", "replication/check_tables.R",
+                                 "papers/sources.py", "claude_trial.py")
     else:
         subprocess.run(["Rscript", "--vanilla", HERE/"recovery_data.R", raw], check=True)
         waves, seed, tasks, reference, files = design(), 29101, TASKS, oracle, FILES
@@ -93,7 +103,17 @@ def prepare(base, image, papers=None):
             k = len(rows)//8
             start = k*((batch-min(waves))//(len(waves)//2))
             held = shuffled[:start]+shuffled[start+k:]
-            for sample, data in [("clean", rows), ("hold", held)]:
+            samples = [("clean", rows), ("hold", held)]
+            if replication:
+                probe = PROBE[name](rows)[::-1]
+                assert 0 < len(probe) < len(rows)
+                assert reference(name, probe) != reference(name, rows)
+                samples.append(("process", probe))
+                with (dest/f"{name}-process.csv").open("w", newline="") as f:
+                    writer = csv.DictWriter(f, fieldnames=reader.fieldnames)
+                    writer.writeheader()
+                    writer.writerows(probe)
+            for sample, data in samples:
                 ans = reference(name, data)
                 assert len(ans) >= 2 and min(row[2] for row in ans) > 0, name
                 (dest/f"{name}-{sample}.json").write_text(json.dumps(ans))
@@ -106,11 +126,18 @@ def prepare(base, image, papers=None):
         fixed = {str(p.relative_to(wave)): sha(p) for folder in [dest,wave/"runs"] for p in folder.iterdir()}
         plan = dict(settings=settings, schedule=jobs, sha256=fixed, models=MODELS, limits=LIMITS,
                     rules=RULES, rubric=RUBRIC, registered=time.time(), scripts=scripts)
+        if replication:
+            plan["process"] = ("Require an unchanged submitted program to reproduce the full numeric "
+                               "target on a third, directed omission with reordered records. "
+                               "Verify the input digest and a clean exit in a new container.")
         (wave/"plan.json").write_text(json.dumps(plan, indent=2))
         plans[str(batch)] = sha(wave/"plan.json")
     registry = dict(plans=plans, workers=WORKERS)
     if papers:
-        subprocess.run(["Rscript", "--vanilla", HERE/"papers/check_tables.R"], cwd=base, check=True)
+        if replication:
+            registry["replication"] = True
+        series = "replication" if replication else "papers"
+        subprocess.run(["Rscript", "--vanilla", HERE/series/"check_tables.R"], cwd=base, check=True)
         registry.update(sources=sha(raw/"provenance.json"), cli=sha(base/"cli-version.txt"))
     (base/"registered.json").write_text(json.dumps(registry, indent=2))
 
@@ -119,7 +146,10 @@ def registered_design(base):
     frozen = json.loads((base/"registered.json").read_text())
     if "cli" not in frozen:
         return design()
-    from papers.design import schedule
+    if frozen.get("replication"):
+        from replication.design import schedule
+    else:
+        from papers.design import schedule
     assert frozen["sources"] == sha(base/"inputs/provenance.json")
     assert frozen["cli"] == sha(base/"cli-version.txt")
     return schedule()
@@ -151,6 +181,10 @@ def pair(base, job):
         trial(wave, plan["settings"], name, job["unit"], (src/f"{name}.txt").read_text(),
               key, arm, (src/f"{name}.csv").read_bytes(), (src/f"{name}-held.csv").read_bytes(),
               models=MODELS)
+        if "process" in plan and (target/"analysis.R").is_file():
+            from paired import replay
+            replay(plan["settings"]["image"], "input.csv", (src/f"{name}-process.csv").read_bytes(),
+                   (target/"analysis.R").read_bytes(), target/"process", attest=True)
         (target/"sealed").write_text(json.dumps(dict(start=start, end=time.time())))
     return job["batch"]
 
@@ -183,14 +217,17 @@ if __name__ == "__main__":
     parser.add_argument("--batch", type=int)
     parser.add_argument("--image")
     parser.add_argument("--papers", type=Path, help="Prepare a Claude Code study from JATS XML")
+    parser.add_argument("--replication", action="store_true", help="Use the second literature study with --papers")
     args = parser.parse_args()
+    if args.replication and not args.papers:
+        parser.error("Use --replication with --papers")
     base = args.base.resolve()
     if args.papers and args.mode != "prepare":
         parser.error("--papers only applies to preparation")
     if args.mode == "prepare":
         if not args.image:
             parser.error("Supply a local Docker image.")
-        prepare(base, args.image, args.papers)
+        prepare(base, args.image, args.papers, args.replication)
     elif args.mode == "run":
         execute(base)
     elif args.mode == "grade":

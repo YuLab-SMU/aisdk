@@ -90,6 +90,9 @@ meter_class <- R6::R6Class("Meter", inherit = LanguageModelV1, public = list(
       params$temperature <- if (self$audit) .15 else .7
     }
     log$requests[[n]] <- list(tokens = NA_real_, reason = "transport_error", role = role)
+    if (delivery && !self$audit && n == 1L && length(log$actions)) {
+      params$messages <- c(params$messages, previous_failure(log$actions, self))
+    }
     if (!self$audit && !is.null(log$image)) {
       params$messages <- c(params$messages, list(list(role = "user", content = list(
         list(type = "text", text = "The requested plot.png"),

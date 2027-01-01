@@ -533,3 +533,29 @@ test_that("one artifact correction can use the optional rewrite without skipping
   expect_equal(broken$writes, 2L)
   expect_false(broken$out$task_state$can_finalize)
 })
+
+test_that("a final citation check may use the spare rewrite but never exceed the cap", {
+  attempt <- function(budget, bad = FALSE) {
+    x <- delivery_worker(list(delivery_action(), delivery_text("Candidate.")))
+    reader <- MockModel$new(rep(list(delivery_text("checked")), 3L))
+    policy <- delivery_review(function(ask) x$read(), function(text, ask) {
+      for (i in 1:2) ask(reader, list(list(role = "user", content = "check")), 100)
+      x$v <- verify_prose(text, function(s) c(s1 = if (bad) "value" else "supported",
+                                             coverage = "supported"))
+      x$v
+    }, function(text) x$v, checkpoint_calls = function() 0L)
+    x$out <- x$run(max_turns = budget, review = policy)
+    x
+  }
+  # A planned draft normally has a second pair. The first review
+  # can need two calls (e.g. an incomplete evidence link).
+  good <- attempt(5L)
+  expect_identical(good$out$text, "Candidate.")
+  expect_length(good$out$usage_records, 4L)
+  expect_true(good$out$task_state$details$review_extension)
+  expect_false(good$out$task_state$details$corrected)
+  bad <- attempt(5L, TRUE)
+  expect_identical(bad$out$text, "")
+  expect_length(bad$out$usage_records, 4L)
+  expect_false(bad$out$task_state$can_finalize)
+})
