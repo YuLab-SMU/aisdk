@@ -1011,7 +1011,20 @@ run_agent_runtime <- function(model,
         }
         feedback <- NULL
         if (is.function(limits$checkpoint)) {
-          if (planned_review) limits$review_floor <- review_report_reserve(limits)
+          if (planned_review) {
+            # A restored read-only checkpoint cannot use another tool
+            # turn. Protect one complete draft and verification even
+            # when the original allowance no longer fits two attempts.
+            if (step == 0L && !length(tools) && limits$max_tool_calls == 0L) {
+              expected <- tryCatch(limits$review$checkpoint_calls(), error = function(e) NULL)
+              if (!is.numeric(expected) || length(expected) != 1L || !is.finite(expected) ||
+                  expected < 0 || expected > .Machine$integer.max || expected != floor(expected)) {
+                isolated_block("checkpoint_error")
+              }
+              limits$report_recovery <- limits$max_model_calls - expected < review_report_reserve(limits)
+            }
+            limits$review_floor <- review_report_reserve(limits)
+          }
           evidence <- isolated_checkpoint(limits, evidence)
           if (planned_review && !is.null(evidence) && !is.list(evidence)) {
             if (is.null(limits$draft_call)) {
@@ -1021,7 +1034,7 @@ run_agent_runtime <- function(model,
               limits$draft_call <- length(scope$records) + 1L
             }
             limits$review_evidence <- evidence
-            limits$review_floor <- if (retried_answer || isTRUE(limits$artifact_repair)) {
+            limits$review_floor <- if (retried_answer || isTRUE(limits$artifact_repair) || isTRUE(limits$report_recovery)) {
               0
             } else 1 + limits$review$reserve
           }
@@ -1792,7 +1805,11 @@ run_agent_runtime <- function(model,
     if (!is.null(limits$review)) {
       if (planned_review) {
         task_state$details$report_reserve <- review_report_reserve(limits)
-        if (isTRUE(limits$artifact_repair)) task_state$details$artifact_repair <- TRUE
+        if (isTRUE(limits$artifact_repair)) {
+          task_state$details$artifact_repair <- TRUE
+          task_state$details$artifact_repairs <- length(limits$repair_issues)
+        }
+        if (isTRUE(limits$report_recovery)) task_state$details$report_recovery <- TRUE
         if (isTRUE(limits$review_extension)) task_state$details$review_extension <- TRUE
         task_state$details$draft_call <- limits$draft_call
         task_state$details$first_review_call <- limits$first_review_call

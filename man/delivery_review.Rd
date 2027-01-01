@@ -39,11 +39,15 @@ Return a nonnegative integer, decreasing the estimate as work is cached.
 Enables a protected budget for two report attempts, each with one writer
 and \code{reserve} verifier calls. If a checkpoint returns actionable
 feedback and a correction would otherwise be impossible, the second
-pair may fund one last artifact correction. The estimate must still
+pair may fund targeted artifact corrections. A second action requires
+a different diagnostic and enough unused capacity. The estimate must still
 leave room for every checkpoint call, a writer and final verification.
 An unfinished first review can instead spend one call from the
 optional second pair. This records \code{review_extension} and leaves
 tools closed. No failed verification can release an answer.
+A tool-free restart with insufficient calls for two pairs can
+proceed with one complete writer and review pair after checking
+the evidence again. It records \code{report_recovery}.
 Unused calls do not fill
 the budget. Without this plan only final verification is reserved.}
 }

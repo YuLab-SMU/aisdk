@@ -55,11 +55,16 @@ def design():
     return waves
 
 
-def prepare(base, image, papers=None, replication=False):
+def prepare(base, image, papers=None, replication=False, grounding=False):
+    process = replication or grounding
     raw = base/"inputs"
     raw.mkdir(parents=True)
     if papers:
-        if replication:
+        if grounding:
+            from grounding.design import schedule
+            from grounding.questions import TASKS as tasks, oracle as reference, PROBE
+            from grounding.sources import materialize
+        elif replication:
             from replication.design import schedule
             from replication.questions import TASKS as tasks, oracle as reference, PROBE
             from replication.sources import materialize
@@ -77,7 +82,12 @@ def prepare(base, image, papers=None, replication=False):
         materialize(papers, raw)
         files = FILES[2:] + ("papers/design.py", "papers/sources.py", "papers/questions.py",
                              "papers/check_tables.R", "claude_trial.py")
-        if replication:
+        if grounding:
+            seed = 561737
+            files = FILES[2:] + ("grounding/design.py", "grounding/sources.py",
+                                 "grounding/questions.py", "grounding/check_tables.R",
+                                 "replication/sources.py", "papers/sources.py", "claude_trial.py")
+        elif replication:
             seed = 115049
             files = FILES[2:] + ("replication/design.py", "replication/sources.py",
                                  "replication/questions.py", "replication/check_tables.R",
@@ -91,6 +101,8 @@ def prepare(base, image, papers=None, replication=False):
         wave = base/f"wave{batch}"
         settings = setup(wave, image)
         settings.update(provider="workbuddy", reviewer="kimi-k3.2-flash", caption="glm-5.3-flash")
+        if grounding:
+            settings["inspect_source"] = True
         dest = wave/"cases"
         dest.mkdir()
         for name in dict.fromkeys(j["name"] for j in jobs):
@@ -104,7 +116,7 @@ def prepare(base, image, papers=None, replication=False):
             start = k*((batch-min(waves))//(len(waves)//2))
             held = shuffled[:start]+shuffled[start+k:]
             samples = [("clean", rows), ("hold", held)]
-            if replication:
+            if process:
                 probe = PROBE[name](rows)[::-1]
                 assert 0 < len(probe) < len(rows)
                 assert reference(name, probe) != reference(name, rows)
@@ -126,7 +138,7 @@ def prepare(base, image, papers=None, replication=False):
         fixed = {str(p.relative_to(wave)): sha(p) for folder in [dest,wave/"runs"] for p in folder.iterdir()}
         plan = dict(settings=settings, schedule=jobs, sha256=fixed, models=MODELS, limits=LIMITS,
                     rules=RULES, rubric=RUBRIC, registered=time.time(), scripts=scripts)
-        if replication:
+        if process:
             plan["process"] = ("Require an unchanged submitted program to reproduce the full numeric "
                                "target on a third, directed omission with reordered records. "
                                "Verify the input digest and a clean exit in a new container.")
@@ -134,9 +146,9 @@ def prepare(base, image, papers=None, replication=False):
         plans[str(batch)] = sha(wave/"plan.json")
     registry = dict(plans=plans, workers=WORKERS)
     if papers:
-        if replication:
-            registry["replication"] = True
-        series = "replication" if replication else "papers"
+        series = "grounding" if grounding else "replication" if replication else "papers"
+        if process:
+            registry[series] = True
         subprocess.run(["Rscript", "--vanilla", HERE/series/"check_tables.R"], cwd=base, check=True)
         registry.update(sources=sha(raw/"provenance.json"), cli=sha(base/"cli-version.txt"))
     (base/"registered.json").write_text(json.dumps(registry, indent=2))
@@ -146,7 +158,9 @@ def registered_design(base):
     frozen = json.loads((base/"registered.json").read_text())
     if "cli" not in frozen:
         return design()
-    if frozen.get("replication"):
+    if frozen.get("grounding"):
+        from grounding.design import schedule
+    elif frozen.get("replication"):
         from replication.design import schedule
     else:
         from papers.design import schedule
@@ -218,7 +232,10 @@ if __name__ == "__main__":
     parser.add_argument("--image")
     parser.add_argument("--papers", type=Path, help="Prepare a Claude Code study from JATS XML")
     parser.add_argument("--replication", action="store_true", help="Use the second literature study with --papers")
+    parser.add_argument("--grounding", action="store_true", help="Audit source records on the third literature study")
     args = parser.parse_args()
+    if args.grounding and (args.replication or not args.papers):
+        parser.error("Use --grounding with --papers only")
     if args.replication and not args.papers:
         parser.error("Use --replication with --papers")
     base = args.base.resolve()
@@ -227,7 +244,7 @@ if __name__ == "__main__":
     if args.mode == "prepare":
         if not args.image:
             parser.error("Supply a local Docker image.")
-        prepare(base, args.image, args.papers, args.replication)
+        prepare(base, args.image, args.papers, args.replication, args.grounding)
     elif args.mode == "run":
         execute(base)
     elif args.mode == "grade":

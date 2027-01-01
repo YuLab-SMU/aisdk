@@ -2,7 +2,7 @@
 # host's frozen input and use a fixed diagnostic from the last failed
 # command. Never copy sandbox text, cell values or commands into feedback.
 partial_hint <- function() {
-  note <- "Work in the current directory. Replace and run the complete script now. Use a count-free title on every input."
+  note <- "Work in the current directory. Replace and run the complete script now. Rewrite the plot title from scratch. Use only the subject and no counts, even if the task mentions a sample size. Remove stale counts in words too."
   input <- file.path(path, "visible.csv")
   schema <- if (file.exists(input)) tryCatch({
     d <- read.csv(input, nrows = 100L, check.names = FALSE)

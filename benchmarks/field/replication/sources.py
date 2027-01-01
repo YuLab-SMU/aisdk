@@ -18,9 +18,9 @@ def article(name, pmc, **headers):
     return register
 
 
-def materialize(folder, out):
+def materialize(folder, out, cases=CASES):
     manifest = {}
-    for name, (pmc, headers, read) in CASES.items():
+    for name, (pmc, headers, read) in cases.items():
         raw = (folder / f"PMC{pmc}.xml").read_bytes()
         doc = et.fromstring(
             raw, et.XMLParser(load_dtd=False, no_network=True, resolve_entities=False)

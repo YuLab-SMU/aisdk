@@ -69,11 +69,15 @@ verify_prose <- function(text, judge) {
 #'   Enables a protected budget for two report attempts, each with one writer
 #'   and `reserve` verifier calls. If a checkpoint returns actionable
 #'   feedback and a correction would otherwise be impossible, the second
-#'   pair may fund one last artifact correction. The estimate must still
+#'   pair may fund targeted artifact corrections. A second action requires
+#'   a different diagnostic and enough unused capacity. The estimate must still
 #'   leave room for every checkpoint call, a writer and final verification.
 #'   An unfinished first review can instead spend one call from the
 #'   optional second pair. This records `review_extension` and leaves
 #'   tools closed. No failed verification can release an answer.
+#'   A tool-free restart with insufficient calls for two pairs can
+#'   proceed with one complete writer and review pair after checking
+#'   the evidence again. It records `report_recovery`.
 #'   Unused calls do not fill
 #'   the budget. Without this plan only final verification is reserved.
 #' @details `ask(model, messages, max_tokens)` makes one tool-free model
@@ -110,14 +114,16 @@ delivery_review <- function(checkpoint, verify, confirm, reserve = 1L, instructi
 }
 
 review_report_reserve <- function(limits) {
-  pairs <- if (isTRUE(limits$artifact_repair)) 1 else 2
+  pairs <- if (isTRUE(limits$artifact_repair) || isTRUE(limits$report_recovery)) 1 else 2
   pairs * (1 + limits$review$reserve)
 }
 
 # Keep the closing allowance out of both checkpoint model calls and tool turns.
 # Estimates affect scheduling only. The usage ledger always enforces the cap.
 review_work_budget <- function(limits, used, feedback = NULL) {
-  if (isTRUE(limits$artifact_repair)) isolated_block("checkpoint_budget")
+  repairing <- isTRUE(limits$artifact_repair)
+  if (repairing && (is.null(feedback) || length(limits$repair_issues) >= 2L ||
+                    feedback %in% limits$repair_issues)) isolated_block("checkpoint_budget")
   estimate <- tryCatch(limits$review$checkpoint_calls(), error = function(e) NULL)
   if (!is.numeric(estimate) || length(estimate) != 1L || !is.finite(estimate) ||
       estimate < 0 || estimate > .Machine$integer.max || estimate != floor(estimate)) {
@@ -125,18 +131,21 @@ review_work_budget <- function(limits, used, feedback = NULL) {
   }
   protected <- review_report_reserve(limits)
   left <- limits$max_model_calls - used - protected - estimate
-  if (left < 1) {
+  if (left < 1 || repairing) {
     # A known artifact defect makes a second draft useless unless the
     # defect is repaired. No general extension for pending work, outages
     # or unestimated reviewer requests. Keep one entire verified pair.
     pair <- 1 + limits$review$reserve
-    if (is.null(feedback) || left + pair < 1) isolated_block("checkpoint_budget")
+    if (is.null(feedback) || left + (if (repairing) 0 else pair) < 1) {
+      isolated_block("checkpoint_budget")
+    }
+    limits$repair_issues <- c(limits$repair_issues, feedback)
     limits$artifact_repair <- TRUE
     return(sprintf(paste(
       "One artifact correction remains. Fix the reported issue and rerun now.",
       "The host reserves %d checks and %d calls for writing and verification.",
       "Do not inspect or list files in a separate call. Use the available schema.",
-      "Include the edit and its execution in your next action. No further artifact edits are available."
+      "Include the edit and its execution in your next action. Resolve every reported issue."
     ), estimate, pair))
   }
   sprintf(paste(
@@ -272,6 +281,8 @@ review_correction <- function(text, audit, rebuild = FALSE) {
     subject = paste("Use the exact subject, statistic and group labels from the request.",
                     "Remove any paraphrase that changes the measurement or aggregation."),
     scope = "Check every member of a claimed set or range. Omit optional summaries.",
+    unsupported = paste("Use a direct restriction on what can be inferred, grounded in the task.",
+                        "Remove unsupported explanations. A possible filter is not an observed loss."),
     value = paste("Rebuild the incorrect sentence from its own ranked row.",
                   "Copy any pre-rounded levels and gaps exactly. Never subtract rounded levels."),
     uncertain = "Use short separate sentences. Keep each key and measurement together. Omit optional claims.",
