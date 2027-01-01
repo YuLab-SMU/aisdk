@@ -78,6 +78,25 @@ project-level file in the current session.
 | Anthropic | `anthropic:` | `create_anthropic()` | `ANTHROPIC_API_KEY` |
 | Gemini | `gemini:` | `create_gemini()` | `GEMINI_API_KEY` |
 
+Additional adapters are available from `aisdk.providers`. For example,
+TrustedRouter provides an attested OpenAI-compatible route across its model
+catalog:
+
+```r
+install.packages("aisdk.providers")
+library(aisdk.providers)
+
+Sys.setenv(TRUSTEDROUTER_API_KEY = "sk-tr-v1-...")
+set_model("trustedrouter:zdr")
+
+result <- generate_text(prompt = "Summarize this contract clause.")
+```
+
+The provider returned by `create_trustedrouter()` also accepts short aliases
+such as `"auto"`, `"fast"`, and `"zdr"` in `language_model()`. It uses
+`https://api.trustedrouter.com/v1` by default and supports Chat Completions and
+stateless Responses requests.
+
 Use `list_models()` to inspect the bundled model metadata and capabilities:
 
 ```r
@@ -405,7 +424,7 @@ sibling packages:
 
 | Package | Purpose |
 |---|---|
-| [`aisdk.providers`](https://github.com/YuLab-SMU/aisdk.providers) | DeepSeek, xAI, Volcengine, NVIDIA, Stepfun, Bailian, OpenRouter, AiHubMix, Moonshot, and Kimi adapters |
+| [`aisdk.providers`](https://github.com/YuLab-SMU/aisdk.providers) | DeepSeek, xAI, Volcengine, NVIDIA, Stepfun, Bailian, OpenRouter, TrustedRouter, AiHubMix, Moonshot, and Kimi adapters |
 | [`aisdk.console`](https://github.com/YuLab-SMU/aisdk.console) | Interactive terminal chat, slash commands, inspector, and tool timeline |
 | `aisdk.orchestration` | Higher-level flows, teams, and missions |
 | `aisdk.shiny` | Shiny-facing chat and streaming integrations |
